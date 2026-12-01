@@ -88,12 +88,14 @@
         var status = $('#cong-status').value.toLowerCase();
         var growth = $('#cong-growth').value.toLowerCase();
         var dept = $('#cong-dept').value.toLowerCase();
+        var sex = $('#cong-sex').value;
         filtered = roster.filter(function (u) {
             if (q && u._text.indexOf(q) === -1) return false;
             if (tribe && (u.active_tribe || '').toLowerCase().indexOf(tribe) === -1) return false;
             if (status && (u.attendance_status || '').toLowerCase() !== status) return false;
             if (growth && (u.spiritual_status || '').toLowerCase().indexOf(growth) === -1) return false;
             if (dept && (u.active_departments || '').toLowerCase().indexOf(dept) === -1) return false;
+            if (sex && (String(u.gender || '').trim().toLowerCase() || '-') !== sex) return false;
             return true;
         });
     }

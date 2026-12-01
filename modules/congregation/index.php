@@ -61,7 +61,7 @@ function cong_kpi(string $key, string $label, string $hint, string $icon): strin
             <?= ui_button('Export to Excel', ['variant' => 'secondary', 'size' => 'sm', 'icon' => 'download', 'attrs' => ['data-action' => 'cong.export']]) ?>
         </div>
         <div class="ui-card__body border-b border-line">
-            <div class="grid gap-3 md:grid-cols-[minmax(0,2fr)_repeat(4,minmax(0,1fr))]">
+            <div class="grid gap-3 md:grid-cols-[minmax(0,2fr)_repeat(5,minmax(0,1fr))]">
                 <div>
                     <label class="sr-only" for="cong-search">Search the register</label>
                     <input class="ui-input" type="search" id="cong-search" placeholder="Name, phone or who invited them" autocomplete="off" data-action-input="cong.filter">
@@ -91,6 +91,15 @@ function cong_kpi(string $key, string $label, string $hint, string $icon): strin
                 <div>
                     <label class="sr-only" for="cong-dept">Department</label>
                     <select class="ui-select" id="cong-dept" data-action-change="cong.filter"><option value="">All departments</option></select>
+                </div>
+                <div>
+                    <label class="sr-only" for="cong-sex">Gender</label>
+                    <select class="ui-select" id="cong-sex" data-action-change="cong.filter">
+                        <option value="">All genders</option>
+                        <option value="male">Male</option>
+                        <option value="female">Female</option>
+                        <option value="-">Not recorded</option>
+                    </select>
                 </div>
             </div>
         </div>
