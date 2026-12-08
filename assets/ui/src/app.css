@@ -1449,7 +1449,12 @@
         text-align: left;
         width: 100%;
         background: none;
+        /* .ui-list is a flex column: in a scrolling list (max-height) rows must
+           keep their natural height, or a row whose end actions wrapped is
+           squashed to min-height and the actions paint over its title. */
+        flex-shrink: 0;
     }
+    .ui-list > li:has(> .ui-list__item) { flex-shrink: 0; }
     .ui-list > :first-child.ui-list__item,
     .ui-list > li:first-child > .ui-list__item,
     .ui-list > li:first-child.ui-list__item { border-top: 0; }
