@@ -12,6 +12,7 @@ hod_monitor_install();
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
+hod_monitor_mark('session');   // startup marks: a slow page's record says where the time went
 
 // 1b. Baseline security headers (nosniff, referrer, framing, permissions)
 //     on every page and endpoint. The root .htaccess is cPanel-managed and
@@ -67,7 +68,8 @@ try {
     
     // 8. Force MySQL to operate in West Africa Time (Lagos / UTC+1)
     $pdo->exec("SET time_zone = '+01:00';");
-    
+    hod_monitor_mark('db');
+
 } catch (\PDOException $e) {
     // The monitor keeps this in its spool (the database is the problem) and
     // records it once the database answers again.
@@ -103,6 +105,7 @@ require_once __DIR__ . '/auth_helpers.php';
 //     a resumed session exactly as it vets any other.
 auth_remember_boot($pdo);
 security_enforce_session($pdo);
+hod_monitor_mark('signin');
 
 // 9a'. The access check: can($module, $level, $target), read from the roles ×
 //      modules matrix (includes/permissions.php). Loading it runs no query;
@@ -131,4 +134,5 @@ csrf_observe();
 require_once __DIR__ . '/push_helpers.php';
 require_once __DIR__ . '/push_dispatch.php';
 push_register_dispatcher($pdo);
+hod_monitor_mark('startup');
 ?>
