@@ -10,9 +10,10 @@
  * assets/ui/js/pages/junior-church.js, data from api/junior_church_api.php.
  *
  * Access: Roles & permissions, module "junior_church". View opens the page;
- * Edit registers or changes a child and takes attendance; Create logs a class
- * and uploads curriculum; Delete removes curriculum. The API checks each
- * again.
+ * Create logs a class and uploads curriculum; Edit registers or changes a
+ * child, edits a class, clocks children in and out and sends a new guardian
+ * to Embrace; Delete removes curriculum. The API checks each again.
+ * Shared logic: includes/junior_church.php.
  */
 $ui = [
     'title'   => 'Junior Church',
@@ -46,7 +47,8 @@ if ($canEdit) {
         'title' => 'Junior Church',
         'description' => 'Children, Sunday classes and the curriculum.',
         'info' => 'Each child is linked to one or two guardians from the member list, so a teacher can call or WhatsApp a parent from the card. '
-            . 'A red alert marks medical notes. Logging a class opens its attendance sheet with every child marked absent until checked in.',
+            . 'A guardian who is not a member yet is sent to Embrace from the child form. A red alert marks medical notes. '
+            . 'Each class has an attendance sheet: clock a child in when they arrive; Clock out only undoes a mistake.',
         'actions' => $actions,
     ]) ?>
 
@@ -107,6 +109,10 @@ if ($canEdit) {
             <?= ui_field('select', ['name' => 'parent_id', 'label' => 'Guardian', 'required' => true, 'options' => ['' => 'Choose…'], 'attrs' => ['data-ui-combobox' => true]]) ?>
             <?= ui_field('select', ['name' => 'parent2_id', 'label' => 'Second guardian', 'optional' => true, 'options' => ['' => 'None'], 'attrs' => ['data-ui-combobox' => true]]) ?>
         </div>
+        <div class="flex flex-wrap items-center gap-2">
+            <p class="ui-meta">Guardian not on the list?</p>
+            <?= ui_button('Send to Embrace', ['variant' => 'ghost', 'size' => 'sm', 'icon' => 'user-round-plus', 'attrs' => ['data-action' => 'jc.guardian.new']]) ?>
+        </div>
         <?= ui_field('textarea', ['name' => 'medical_notes', 'label' => 'Medical notes', 'optional' => true, 'placeholder' => 'Peanut allergy, asthma…',
             'info' => 'Anything a teacher must know: allergies, conditions, medication. It shows as a red alert on the card and the attendance sheet.', 'attrs' => ['rows' => 2]]) ?>
     </form>
@@ -123,27 +129,60 @@ if ($canEdit) {
     ui_button('Cancel', ['variant' => 'ghost', 'attrs' => ['data-dialog-close' => true]])
     . ui_button('Apply crop', ['variant' => 'primary', 'attrs' => ['data-action' => 'jc.photo.apply']])
 ) ?>
+
+<?= ui_dialog_start('jc-guardian-dialog', ['title' => 'New guardian', 'description' => 'Embrace completes the rest later.', 'size' => 'sm']) ?>
+    <form class="ui-form" id="jc-guardian-form" data-action="jc.guardian.save" novalidate>
+        <div class="ui-form-grid">
+            <?= ui_field('text', ['name' => 'first_name', 'id' => 'jc-g-first', 'label' => 'First name', 'required' => true, 'autocomplete' => 'off', 'attrs' => ['maxlength' => 50]]) ?>
+            <?= ui_field('text', ['name' => 'last_name', 'id' => 'jc-g-last', 'label' => 'Last name', 'required' => true, 'autocomplete' => 'off', 'attrs' => ['maxlength' => 50]]) ?>
+        </div>
+        <div class="ui-form-grid">
+            <?= ui_field('tel', ['name' => 'phone', 'id' => 'jc-g-phone', 'label' => 'Phone', 'required' => true, 'inputmode' => 'tel', 'autocomplete' => 'off', 'placeholder' => '0803 123 4567', 'attrs' => ['maxlength' => 25]]) ?>
+            <?= ui_field('select', ['name' => 'gender', 'id' => 'jc-g-gender', 'label' => 'Gender', 'required' => true, 'options' => ['' => 'Choose…', 'Male' => 'Male', 'Female' => 'Female']]) ?>
+        </div>
+        <?= ui_field('text', ['name' => 'physical_address', 'id' => 'jc-g-address', 'label' => 'Where they live', 'required' => true, 'autocomplete' => 'off', 'placeholder' => 'Area and street', 'attrs' => ['maxlength' => 255]]) ?>
+        <?= ui_field('email', ['name' => 'email', 'id' => 'jc-g-email', 'label' => 'Personal email', 'optional' => true, 'inputmode' => 'email', 'autocomplete' => 'off', 'attrs' => ['maxlength' => 100]]) ?>
+    </form>
+<?= ui_dialog_end(
+    ui_button('Cancel', ['variant' => 'ghost', 'attrs' => ['data-dialog-close' => true]])
+    . ui_button('Send to Embrace', ['variant' => 'primary', 'type' => 'submit', 'attrs' => ['form' => 'jc-guardian-form']])
+) ?>
 <?php endif; ?>
 
 <?php if ($canCreate): ?>
 <?= ui_dialog_start('jc-class-dialog', ['title' => 'Log a Sunday class']) ?>
     <form class="ui-form" id="jc-class-form" data-action="jc.class.save" novalidate>
+        <input type="hidden" name="service_id" value="">
         <div class="ui-form-grid">
             <?= ui_field('date', ['name' => 'service_date', 'label' => 'Date', 'required' => true]) ?>
             <?= ui_field('select', ['name' => 'teacher_id', 'label' => 'Teacher', 'required' => true, 'options' => ['' => 'Choose…']]) ?>
         </div>
         <?= ui_field('text', ['name' => 'topic', 'label' => 'Topic', 'required' => true, 'placeholder' => 'The story of David', 'attrs' => ['maxlength' => 255]]) ?>
+        <div class="ui-form-grid" data-jc-details>
+            <?= ui_field('text', ['name' => 'bible_passage', 'label' => 'Bible passage', 'optional' => true, 'placeholder' => '1 Samuel 17:1-50', 'attrs' => ['maxlength' => 120]]) ?>
+            <?= ui_field('text', ['name' => 'memory_verse', 'label' => 'Memory verse', 'optional' => true, 'placeholder' => 'Psalm 23:1', 'attrs' => ['maxlength' => 255]]) ?>
+        </div>
+        <fieldset class="ui-fieldset" data-jc-helpers-box>
+            <legend class="ui-label">Helpers <span class="ui-label__opt">(optional)</span></legend>
+            <div class="ui-stack ui-stack--sm" data-jc-helpers></div>
+        </fieldset>
         <div class="ui-form-grid">
             <?= ui_field('text', ['name' => 'master_pages_covered', 'label' => 'Curriculum pages', 'optional' => true, 'placeholder' => 'Pages 14–16', 'attrs' => ['maxlength' => 100]]) ?>
             <?= ui_field('url', ['name' => 'media_link', 'label' => 'Video or link', 'optional' => true, 'placeholder' => 'https://youtube.com/watch?v=…', 'attrs' => ['maxlength' => 255]]) ?>
         </div>
+        <div class="ui-stack ui-stack--sm" data-jc-file-current hidden>
+            <p class="ui-meta">Current worksheet: <a class="ui-link" href="#" target="_blank" rel="noopener" data-jc-file-link>file</a></p>
+            <label class="ui-check"><input type="checkbox" name="remove_file" value="1"><span>Remove this file</span></label>
+        </div>
         <?= ui_field('file', ['name' => 'service_file', 'label' => 'Worksheet or slides', 'optional' => true, 'hint' => 'PDF, Word, PowerPoint or an image; 10 MB at most.',
             'attrs' => ['accept' => '.pdf,.doc,.docx,.ppt,.pptx,.jpg,.jpeg,.png']]) ?>
-        <?= ui_field('textarea', ['name' => 'notes', 'label' => 'Notes', 'optional' => true, 'attrs' => ['rows' => 2]]) ?>
+        <?= ui_field('textarea', ['name' => 'parent_note', 'label' => 'Note for parents', 'optional' => true, 'placeholder' => 'What we learnt, what to practise at home',
+            'info' => 'Parents see this under the class in their portal.', 'attrs' => ['rows' => 2, 'maxlength' => 2000], 'class' => 'jc-detail-field']) ?>
+        <?= ui_field('textarea', ['name' => 'notes', 'label' => 'Teacher notes', 'optional' => true, 'info' => 'For the team only. Parents do not see these.', 'attrs' => ['rows' => 2]]) ?>
     </form>
 <?= ui_dialog_end(
     ui_button('Cancel', ['variant' => 'ghost', 'attrs' => ['data-dialog-close' => true]])
-    . ui_button('Log class', ['variant' => 'primary', 'type' => 'submit', 'attrs' => ['form' => 'jc-class-form']])
+    . ui_button('Log class', ['variant' => 'primary', 'type' => 'submit', 'attrs' => ['form' => 'jc-class-form', 'data-jc-class-submit' => true]])
 ) ?>
 
 <?= ui_dialog_start('jc-curriculum-dialog', ['title' => 'Upload curriculum', 'size' => 'sm']) ?>
@@ -173,7 +212,19 @@ if ($canEdit) {
         <?= ui_button('All present', ['size' => 'sm', 'icon' => 'check', 'attrs' => ['data-action' => 'jc.att.all']]) ?>
 <?php endif; ?>
     </div>
-    <div class="ui-list" data-jc-att></div>
+    <div class="ui-search">
+        <?= ui_icon('search') ?>
+        <label class="sr-only" for="jc-att-search">Find a child</label>
+        <input class="ui-input" type="search" id="jc-att-search" placeholder="Child or guardian" data-action-input="jc.att.filter" autocomplete="off">
+    </div>
+    <section class="ui-stack ui-stack--sm mt-4" aria-labelledby="jc-att-pending-h">
+        <h3 class="ui-h3 flex items-center gap-2" id="jc-att-pending-h">Not in yet <span class="ui-badge ui-num" data-jc-att-pending-count>0</span></h3>
+        <ul class="ui-list" data-jc-att-pending></ul>
+    </section>
+    <section class="ui-stack ui-stack--sm mt-4" aria-labelledby="jc-att-in-h">
+        <h3 class="ui-h3 flex items-center gap-2" id="jc-att-in-h">Clocked in <span class="ui-badge ui-badge--success ui-num" data-jc-att-in-count>0</span></h3>
+        <ul class="ui-list" data-jc-att-in></ul>
+    </section>
 <?= ui_dialog_end(ui_button('Done', ['variant' => 'primary', 'attrs' => ['data-dialog-close' => true]])) ?>
 
 <?= ui_dialog_start('jc-show-dialog', ['title' => 'Present', 'size' => 'xl']) ?>

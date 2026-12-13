@@ -1,7 +1,10 @@
 // /assets/ui/js/pages/junior-church.js
 // Junior Church (modules/junior_church/index.php): the children (with
-// medical alerts and a quick call or WhatsApp to a guardian), the classes
-// and their attendance, the curriculum vault, and the presenting view for a
+// medical alerts and a quick call or WhatsApp to a guardian, and a guardian
+// who is not a member yet sent to Embrace), the classes (logged and edited,
+// with the memory verse, passage, helpers and a note for parents) and their
+// attendance sheet (laid out like Events -> Attendance: Clock in, and Clock
+// out to undo a mistake), the curriculum vault, and the presenting view for a
 // class video, PDF or image. Data from /api/junior_church_api.php through
 // HOD.api. Names, notes, topics and titles go into the page as TEXT (DOM
 // nodes); links are only same-origin uploads, https links and YouTube ids.
@@ -14,8 +17,8 @@
     if (!boot) return;
     var API = boot.api;
 
-    var data = { children: [], teachers: [], parents: [], services: [], curriculums: [] };
-    var att = { id: null, rows: [] };
+    var data = { children: [], teachers: [], parents: [], services: [], curriculums: [], detailsReady: false };
+    var att = { id: null, rows: [], label: '' };
     var photo = '';      // a newly cropped photo (data URL) for the child dialog
     var cropper = null;
 
@@ -243,11 +246,16 @@
             var act = cell('', 'is-actions');
             var group = el('div', 'ui-toolbar justify-end');
             group.appendChild(button('Details', { variant: 'ghost', icon: 'file-text', data: { action: 'jc.class.detail', id: s.id } }));
+            if (boot.canEdit) group.appendChild(button('Edit', { variant: 'ghost', icon: 'pencil', data: { action: 'jc.class.edit', id: s.id } }));
             group.appendChild(button(boot.canEdit ? 'Attendance' : 'Who came', { icon: 'check', data: { action: 'jc.att.open', id: s.id } }));
             act.appendChild(group);
             tr.appendChild(act);
             body.appendChild(tr);
         });
+    }
+
+    function helperNames(s) {
+        return (s.helpers || []).map(function (h) { return name(h.first_name, h.last_name); }).join(', ');
     }
 
     function findClass(id) {
@@ -277,49 +285,87 @@
         function row(label, value) { if (!value) return; dl.appendChild(el('dt', '', label)); var dd = el('dd', 'whitespace-pre-line break-words', value); dl.appendChild(dd); }
         row('Date', day(s.service_date, true));
         row('Teacher', name(s.teacher_fname, s.teacher_lname));
+        row('Helpers', helperNames(s));
         row('Present', HOD.format.number(s.kids_present));
+        row('Bible passage', s.bible_passage);
+        row('Memory verse', s.memory_verse);
         row('Curriculum pages', s.master_pages_covered);
-        row('Notes', s.notes);
+        row('Note for parents', s.parent_note);
+        row('Teacher notes', s.notes);
         resourceButtons(s, q('[data-jc-detail-resources]'));
         HOD.dialog.open('jc-detail-dialog');
     });
 
     /* ---------------------------------------------------------- attendance */
 
-    function renderAttendance() {
-        var box = q('[data-jc-att]');
-        box.textContent = '';
-        var present = att.rows.filter(function (c) { return c.status === 'Present'; }).length;
-        q('[data-jc-att-count]').textContent = present + ' of ' + att.rows.length + ' present';
-        if (!att.rows.length) {
-            box.appendChild(empty('Nobody on this sheet', 'Children join a sheet when they are registered before the class is logged.', 'baby'));
-            return;
+    // Laid out like Events -> Attendance: a search, "Not in yet" with Clock in,
+    // and "Clocked in" with the time, who clocked them in, and Clock out, which
+    // only undoes a mistaken clock-in (it asks first).
+
+    function attRow(c) {
+        var here = c.status === 'Present';
+        var full = name(c.child_first_name, c.child_last_name);
+        var li = el('li', 'ui-list__item flex-wrap');
+        li.setAttribute('data-jc-att-hay', [full, c.parent_fname || ''].join(' ').toLowerCase());
+        li.appendChild(avatar(c.picture_path, c.child_first_name));
+        var main = el('div', 'ui-list__main');
+        main.appendChild(el('span', 'ui-list__title', full));
+        if (here) {
+            var by = c.checked_in_by_first ? ' by ' + name(c.checked_in_by_first, c.checked_in_by_last) : '';
+            var t = c.checked_in_at ? HOD.format.time(c.checked_in_at) : '';
+            if (t || by) main.appendChild(el('span', 'ui-list__meta', (t ? 'In at ' + t : 'In') + by));
         }
-        att.rows.forEach(function (c) {
-            var row = el('div', 'ui-list__item flex-wrap');
-            row.appendChild(avatar(c.picture_path, c.child_first_name));
-            var main = el('div', 'ui-list__main');
-            main.appendChild(el('span', 'ui-list__title', name(c.child_first_name, c.child_last_name)));
-            if (c.medical_notes) {
-                var med = el('span', 'flex items-start gap-1 text-danger text-sm mt-1');
-                med.appendChild(icon('triangle-alert'));
-                med.appendChild(el('span', 'whitespace-pre-line break-words', c.medical_notes));
-                main.appendChild(med);
-            }
-            if (c.parent_phone) main.appendChild(contactLinks(c.parent_phone, c.parent_fname || 'the guardian'));
-            row.appendChild(main);
-            var here = c.status === 'Present';
-            if (boot.canEdit) {
-                row.appendChild(button(here ? 'Present' : 'Absent', {
-                    variant: here ? 'primary' : 'secondary', icon: here ? 'check' : undefined, pressed: here,
-                    data: { action: 'jc.att.toggle', child: c.child_id }
-                }));
-            } else {
-                row.appendChild(badge(here ? 'Present' : 'Absent', here ? 'success' : ''));
-            }
-            box.appendChild(row);
+        if (c.medical_notes) {
+            var med = el('span', 'flex items-start gap-1 text-danger text-sm mt-1');
+            med.appendChild(icon('triangle-alert'));
+            med.appendChild(el('span', 'whitespace-pre-line break-words', c.medical_notes));
+            main.appendChild(med);
+        }
+        if (c.parent_phone) main.appendChild(contactLinks(c.parent_phone, c.parent_fname || 'the guardian'));
+        li.appendChild(main);
+        var end = el('div', 'ui-list__end flex flex-wrap items-center justify-end gap-1');
+        if (boot.canEdit) {
+            end.appendChild(here
+                ? button('Clock out', { variant: 'danger-ghost', data: { action: 'jc.att.out', child: c.child_id } })
+                : button('Clock in', { variant: 'brand', icon: 'clock', data: { action: 'jc.att.in', child: c.child_id } }));
+        } else {
+            end.appendChild(badge(here ? 'Present' : 'Not in', here ? 'success' : ''));
+        }
+        li.appendChild(end);
+        return li;
+    }
+
+    function renderAttendance() {
+        var pending = att.rows.filter(function (c) { return c.status !== 'Present'; });
+        var inside = att.rows.filter(function (c) { return c.status === 'Present'; });
+        q('[data-jc-att-count]').textContent = inside.length + ' of ' + att.rows.length + ' present';
+        q('[data-jc-att-pending-count]').textContent = HOD.format.number(pending.length);
+        q('[data-jc-att-in-count]').textContent = HOD.format.number(inside.length);
+        var lp = q('[data-jc-att-pending]');
+        var li = q('[data-jc-att-in]');
+        lp.textContent = '';
+        li.textContent = '';
+        if (!att.rows.length) {
+            var none = el('li', 'ui-list__item');
+            none.appendChild(empty('No children yet', 'Register a child first.', 'baby'));
+            lp.appendChild(none);
+        } else if (!pending.length) {
+            lp.appendChild(el('li', 'ui-list__item ui-meta', 'Everyone is in.'));
+        }
+        if (!inside.length) li.appendChild(el('li', 'ui-list__item ui-meta', 'No one yet.'));
+        pending.forEach(function (c) { lp.appendChild(attRow(c)); });
+        inside.forEach(function (c) { li.appendChild(attRow(c)); });
+        filterAttendance();
+    }
+
+    function filterAttendance() {
+        var term = (q('#jc-att-search').value || '').trim().toLowerCase();
+        Array.prototype.forEach.call(document.querySelectorAll('[data-jc-att-hay]'), function (row) {
+            row.hidden = !!term && row.getAttribute('data-jc-att-hay').indexOf(term) === -1;
         });
     }
+
+    HOD.actions.on('jc.att.filter', filterAttendance);
 
     function loadAttendance() {
         return HOD.api(API, { method: 'GET', action: 'fetch_attendance', data: { service_id: att.id }, quiet: true }).then(function (res) {
@@ -328,12 +374,18 @@
         });
     }
 
+    function attChild(id) {
+        return att.rows.filter(function (x) { return String(x.child_id) === String(id); })[0] || null;
+    }
+
     HOD.actions.on('jc.att.open', function (btn) {
         var s = findClass(btn.getAttribute('data-id'));
         if (!s) return;
         att.id = s.id;
         att.rows = [];
-        q('[data-jc-att-for]').textContent = s.topic + ' · ' + day(s.service_date, true) + (s.master_pages_covered ? ' · Pages ' + s.master_pages_covered : '');
+        att.label = s.topic + ' · ' + day(s.service_date, true);
+        q('#jc-att-search').value = '';
+        q('[data-jc-att-for]').textContent = att.label + (s.master_pages_covered ? ' · Pages ' + s.master_pages_covered : '');
         resourceButtons(s, q('[data-jc-att-resources]'));
         HOD.busy(btn, true);
         loadAttendance().then(function () {
@@ -343,25 +395,42 @@
         }).then(function () { HOD.busy(btn, false); });
     });
 
-    HOD.actions.on('jc.att.toggle', function (btn) {
-        var id = btn.getAttribute('data-child');
-        var c = att.rows.filter(function (x) { return String(x.child_id) === String(id); })[0];
+    HOD.actions.on('jc.att.in', function (btn) {
+        var c = attChild(btn.getAttribute('data-child'));
         if (!c) return;
-        var before = c.status;
-        c.status = before === 'Present' ? 'Absent' : 'Present';   // show it at once; put it back if the save fails
-        renderAttendance();
-        HOD.api(API, { action: 'mark_attendance', data: { service_id: att.id, child_id: id, status: c.status } }).catch(function () {
-            c.status = before;
-            renderAttendance();
+        HOD.busy(btn, true);
+        HOD.api(API, { action: 'clock_in', data: { service_id: att.id, child_id: c.child_id } }).then(function (res) {
+            HOD.toast(c.child_first_name + ' clocked in' + (res.checked_in_at ? ' at ' + HOD.format.time(res.checked_in_at) : '') + '.', { tone: 'success' });
+        }).catch(function () {}).then(function () {
+            return loadAttendance().catch(function () {});
+        });
+    });
+
+    HOD.actions.on('jc.att.out', function (btn) {
+        var c = attChild(btn.getAttribute('data-child'));
+        if (!c) return;
+        var full = name(c.child_first_name, c.child_last_name);
+        HOD.confirm({
+            title: 'Clock out ' + full + '?',
+            message: 'Their clock-in for ' + att.label + ' is removed and they move back to Not in yet.',
+            confirmLabel: 'Clock out',
+            tone: 'danger'
+        }).then(function (yes) {
+            if (!yes) return;
+            HOD.busy(btn, true);
+            HOD.api(API, { action: 'clock_out', data: { service_id: att.id, child_id: c.child_id } }).then(function () {
+                HOD.toast(c.child_first_name + ' is back in Not in yet.', { tone: 'success' });
+            }).catch(function () {}).then(function () {
+                return loadAttendance().catch(function () {});
+            });
         });
     });
 
     HOD.actions.on('jc.att.all', function (btn) {
         HOD.busy(btn, true);
         HOD.api(API, { action: 'mark_all_present', data: { service_id: att.id } }).then(function () {
-            att.rows.forEach(function (c) { c.status = 'Present'; });
-            renderAttendance();
-            HOD.toast('Everyone marked present.', { tone: 'success' });
+            HOD.toast('Everyone clocked in.', { tone: 'success' });
+            return loadAttendance();
         }).catch(function () {}).then(function () { HOD.busy(btn, false); });
     });
 
@@ -481,9 +550,11 @@
     /* --------------------------------------------------------- child dialog */
 
     function fillPeople(select, first) {
+        var keep = select.value;
         select.textContent = '';
         select.appendChild(new Option(first, ''));
         data.parents.forEach(function (p) { select.appendChild(new Option(name(p.first_name, p.last_name) + (p.phone ? ' · ' + p.phone : ''), p.id)); });
+        select.value = keep;
     }
 
     function showPhoto(src, first) {
@@ -499,6 +570,8 @@
         form.reset();
         HOD.form.clearErrors(form);
         photo = '';
+        form.elements.parent_id.value = '';
+        form.elements.parent2_id.value = '';
         fillPeople(form.elements.parent_id, 'Choose…');
         fillPeople(form.elements.parent2_id, 'None');
         form.elements.child_id.value = c ? c.id : '';
@@ -571,9 +644,78 @@
         }).catch(fieldError(form)).then(function () { HOD.busy(submit, false); });
     });
 
+    /* ------------------------------------------- a guardian, sent to Embrace */
+
+    // A guardian who is not in the member list: the must-have fields here, the
+    // rest completed by Embrace. The new member is chosen in the first empty
+    // guardian field of the child form.
+    HOD.actions.on('jc.guardian.new', function () {
+        var form = q('#jc-guardian-form');
+        form.reset();
+        HOD.form.clearErrors(form);
+        HOD.dialog.open('jc-guardian-dialog');
+    });
+
+    function chooseGuardian(p) {
+        var child = q('#jc-child-form');
+        if (!data.parents.some(function (x) { return String(x.id) === String(p.id); })) data.parents.push(p);
+        fillPeople(child.elements.parent_id, 'Choose…');
+        fillPeople(child.elements.parent2_id, 'None');
+        var target = !child.elements.parent_id.value ? child.elements.parent_id
+            : (!child.elements.parent2_id.value && child.elements.parent_id.value !== String(p.id) ? child.elements.parent2_id : child.elements.parent_id);
+        target.value = String(p.id);
+        HOD.combobox.refresh(child.elements.parent_id);
+        HOD.combobox.refresh(child.elements.parent2_id);
+    }
+
+    HOD.actions.on('jc.guardian.save', function (form, event) {
+        var v = HOD.form.values(form);
+        var errors = {};
+        if (!(v.first_name || '').trim()) errors.first_name = 'Enter the first name.';
+        if (!(v.last_name || '').trim()) errors.last_name = 'Enter the last name.';
+        var digits = String(v.phone || '').replace(/\D/g, '');
+        if (digits.length < 9 || digits.length > 15) errors.phone = 'Enter a phone number of 9 to 15 digits.';
+        if (!v.gender) errors.gender = 'Choose Male or Female.';
+        if (!(v.physical_address || '').trim()) errors.physical_address = 'Enter where they live.';
+        HOD.form.clearErrors(form);
+        if (Object.keys(errors).length) { HOD.form.setErrors(form, errors); return; }
+        var submit = event && event.submitter;
+        HOD.busy(submit, true);
+        HOD.api(API, { action: 'send_guardian', data: new FormData(form), quiet: true }).then(function (res) {
+            chooseGuardian(res.member);
+            HOD.dialog.close('jc-guardian-dialog');
+            HOD.toast(name(res.member.first_name, res.member.last_name) + ' sent to Embrace and chosen.', { tone: 'success' });
+        }).catch(function (err) {
+            if (err && err.field && form.elements[err.field]) {
+                fieldError(form)(err);
+            } else {
+                HOD.toast((err && err.message) || 'Could not send to Embrace. Try again.', { tone: 'danger' });
+            }
+        }).then(function () { HOD.busy(submit, false); });
+    });
+
     /* --------------------------------------------------------- class dialog */
 
-    HOD.actions.on('jc.class.new', function () {
+    function fillHelpers(form, chosen) {
+        var box = q('[data-jc-helpers]');
+        box.textContent = '';
+        var lead = String(form.elements.teacher_id.value || '');
+        data.teachers.forEach(function (x) {
+            var lab = el('label', 'ui-check');
+            var cb = el('input');
+            cb.type = 'checkbox';
+            cb.name = 'helper_ids[]';
+            cb.value = x.id;
+            cb.checked = chosen.indexOf(String(x.id)) !== -1 && String(x.id) !== lead;
+            cb.disabled = String(x.id) === lead;
+            lab.appendChild(cb);
+            lab.appendChild(el('span', '', name(x.first_name, x.last_name) + (String(x.id) === lead ? ' (teacher)' : '')));
+            box.appendChild(lab);
+        });
+        if (!data.teachers.length) box.appendChild(el('p', 'ui-meta', 'Nobody on the Junior Church team.'));
+    }
+
+    function openClass(s) {
         var form = q('#jc-class-form');
         form.reset();
         HOD.form.clearErrors(form);
@@ -581,7 +723,55 @@
         t.textContent = '';
         t.appendChild(new Option(data.teachers.length ? 'Choose…' : 'Nobody on the Junior Church team', ''));
         data.teachers.forEach(function (x) { t.appendChild(new Option(name(x.first_name, x.last_name), x.id)); });
+        if (s && !data.teachers.some(function (x) { return String(x.id) === String(s.teacher_id); })) {
+            t.appendChild(new Option(name(s.teacher_fname, s.teacher_lname), s.teacher_id));   // no longer on the team: kept visible
+        }
+        form.elements.service_id.value = s ? s.id : '';
+        form.elements.service_date.value = s ? String(s.service_date).slice(0, 10) : '';
+        t.value = s ? String(s.teacher_id) : '';
+        form.elements.topic.value = s ? s.topic : '';
+        form.elements.bible_passage.value = s ? (s.bible_passage || '') : '';
+        form.elements.memory_verse.value = s ? (s.memory_verse || '') : '';
+        form.elements.master_pages_covered.value = s ? (s.master_pages_covered || '') : '';
+        form.elements.media_link.value = s ? (s.media_link || '') : '';
+        form.elements.parent_note.value = s ? (s.parent_note || '') : '';
+        form.elements.notes.value = s ? (s.notes || '') : '';
+        fillHelpers(form, s ? (s.helpers || []).map(function (h) { return String(h.id); }) : []);
+
+        // The worksheet already stored: kept unless replaced or removed.
+        var file = s ? localPath(s.service_file_path) : '';
+        var cur = q('[data-jc-file-current]');
+        cur.hidden = !file;
+        if (file) {
+            var a = q('[data-jc-file-link]');
+            a.href = file;
+            a.textContent = file.split('/').pop();
+        }
+
+        // Before the database update runs, the new details cannot be stored yet.
+        q('[data-jc-details]').hidden = !data.detailsReady;
+        q('[data-jc-helpers-box]').hidden = !data.detailsReady;
+        var pn = q('.jc-detail-field');
+        if (pn) pn.hidden = !data.detailsReady;
+
+        q('#jc-class-dialog-title').textContent = s ? 'Edit class' : 'Log a Sunday class';
+        var submit = q('[data-jc-class-submit]');
+        var label = submit && submit.querySelector('span:last-child');
+        if (label) label.textContent = s ? 'Save class' : 'Log class';
         HOD.dialog.open('jc-class-dialog');
+    }
+
+    HOD.actions.on('jc.class.new', function () { openClass(null); });
+    HOD.actions.on('jc.class.edit', function (btn) {
+        var s = findClass(btn.getAttribute('data-id'));
+        if (s) openClass(s);
+    });
+
+    var classForm = q('#jc-class-form');
+    if (classForm) classForm.elements.teacher_id.addEventListener('change', function () {
+        var chosen = Array.prototype.filter.call(classForm.querySelectorAll('input[name="helper_ids[]"]'), function (cb) { return cb.checked; })
+            .map(function (cb) { return cb.value; });
+        fillHelpers(classForm, chosen);
     });
 
     HOD.actions.on('jc.class.save', function (form, event) {
@@ -592,11 +782,12 @@
         if (!(v.topic || '').trim()) errors.topic = 'Give the topic.';
         HOD.form.clearErrors(form);
         if (Object.keys(errors).length) { HOD.form.setErrors(form, errors); return; }
+        var editing = !!v.service_id;
         var submit = event && event.submitter;
         HOD.busy(submit, true);
-        HOD.api(API, { action: 'create_service', data: new FormData(form) }).then(function () {
+        HOD.api(API, { action: editing ? 'update_service' : 'create_service', data: new FormData(form) }).then(function () {
             HOD.dialog.close('jc-class-dialog');
-            HOD.toast('Class logged: the attendance sheet is ready.', { tone: 'success' });
+            HOD.toast(editing ? 'Class saved.' : 'Class logged: the attendance sheet is ready.', { tone: 'success' });
             return load();
         }).catch(fieldError(form)).then(function () { HOD.busy(submit, false); });
     });
@@ -610,6 +801,7 @@
             data.parents = res.parents || [];
             data.services = res.services || [];
             data.curriculums = res.curriculums || [];
+            data.detailsReady = !!res.details_ready;
             q('[data-jc-error]').hidden = true;
             renderChildren();
             renderClasses();

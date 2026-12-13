@@ -356,9 +356,13 @@ ok('the child photo is a real PNG or JPEG under a random name; the stored path n
 ok('documents go through the upload guard; delete only touches our own folder',
     str_contains($jcApi, 'hod_upload_store($file') && !str_contains($jcApi, 'move_uploaded_file')
     && str_contains($jcApi, "#^/uploads/junior_church/master_curriculums/([A-Za-z0-9._-]+)$#") && !str_contains($jcApi, '"../../"'));
-ok('the media link is YouTube or http(s); the teacher is on the team; marks come from a fixed list',
-    str_contains($jcApi, '$media_link === null') && str_contains($jcApi, "perm_module_team(\$pdo, 'junior_church')), true)")
-    && str_contains($jcApi, "in_array(\$status, ['Present', 'Absent'], true)"));
+ok('the media link is YouTube or http(s); the teacher and helpers are on the team; marks come from a fixed list',
+    str_contains($jcApi, '$link === null') && str_contains($jcApi, "\$team = array_map('intval', perm_module_team(\$pdo, 'junior_church'));")
+    && str_contains($jcApi, 'in_array($teacher, $team, true)') && str_contains($jcApi, 'array_diff(array_filter($helpers), $team)')
+    && str_contains($jcApi, "in_array(\$_POST['status'] ?? '', ['Present', 'Absent'], true)"));
+ok('clocking in or out, editing a class and sending a guardian need Edit',
+    str_contains($jcApi, "'update_service' => 'edit'") && str_contains($jcApi, "'clock_in' => 'edit'")
+    && str_contains($jcApi, "'clock_out' => 'edit'") && str_contains($jcApi, "'send_guardian' => 'edit'"));
 
 // ---------------------------------------------------------------------------
 section('Holders and history');

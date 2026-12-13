@@ -258,6 +258,8 @@ jobs:
           php tests/embrace_visits_test.php
           # Embrace: "Log the call" outcomes fit the column (monitor #136).
           php tests/embrace_followup_outcome_test.php
+          # Junior Church: clock in/out, helpers, Send to Embrace.
+          php tests/junior_church_test.php
 
       - name: Trainings tests (the new HOD Academy)
         run: |

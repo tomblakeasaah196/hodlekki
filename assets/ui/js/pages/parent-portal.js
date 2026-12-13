@@ -135,7 +135,10 @@
                 + '<h3 class="font-semibold text-ink">' + esc(t.topic || 'Sunday service') + '</h3>'
                 + '<p class="text-xs text-ink-subtle">' + (ok ? esc(d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })) : esc(t.service_date)) + '</p></div>'
                 + (present ? '<span class="ui-badge ui-badge--success">Present</span>' : '<span class="ui-badge ui-badge--outline">Absent</span>') + '</div>'
+                + (t.bible_passage ? '<p class="text-sm text-ink-muted">Bible: ' + esc(t.bible_passage) + '</p>' : '')
+                + (t.memory_verse ? '<p class="text-sm text-ink-muted">Memory verse: ' + esc(t.memory_verse) + '</p>' : '')
                 + (t.master_pages_covered ? '<p class="text-sm text-ink-muted">Curriculum: ' + esc(t.master_pages_covered) + '</p>' : '')
+                + (t.parent_note ? '<p class="whitespace-pre-line break-words rounded-ui bg-surface-sunken p-3 text-sm text-ink">' + esc(t.parent_note) + '</p>' : '')
                 + (yt ? '<button type="button" class="block overflow-hidden rounded-ui" data-action="pp.view" data-type="youtube" data-url="' + esc(t.media_link) + '" aria-label="Watch the video for ' + esc(t.topic || 'this Sunday') + '">'
                     + '<img class="aspect-video w-56 object-cover" src="https://img.youtube.com/vi/' + esc(yt) + '/mqdefault.jpg" alt="" loading="lazy"></button>' : '')
                 + '<div class="flex flex-wrap gap-2">' + resourceButtons(t) + '</div>'
