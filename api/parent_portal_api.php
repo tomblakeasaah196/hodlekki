@@ -2,6 +2,7 @@
 // /api/parent_portal_api.php
 
 require_once '../includes/db.php';
+require_once '../includes/junior_church.php';
 header('Content-Type: application/json');
 
 // Start session safely if not already active
@@ -91,7 +92,8 @@ try {
             $timeline_data = [];
             foreach ($children as $child) {
                 $timeStmt = $pdo->prepare("
-                    SELECT a.status, s.service_date, s.topic, s.master_pages_covered, s.service_file_path, s.media_link 
+                    SELECT a.status, s.service_date, s.topic, s.master_pages_covered, s.service_file_path, s.media_link,
+                           " . jc_details_sql($pdo, 's') . "
                     FROM junior_church_attendance a
                     JOIN junior_church_services s ON a.service_id = s.id
                     WHERE a.child_id = ?

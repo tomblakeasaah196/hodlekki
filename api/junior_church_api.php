@@ -3,14 +3,16 @@
 //
 // Junior Church (modules/junior_church/index.php, assets/ui/js/pages/junior-church.js):
 // the children and their guardians, Sunday classes with attendance, and the
-// curriculum vault.
+// curriculum vault. Shared logic: includes/junior_church.php.
 // Access: the 'junior_church' row of Roles & permissions (pastors, and the
-// seats of the department that owns it). View reads; Edit registers or
-// changes a child and takes attendance; Create logs a class and uploads
-// curriculum; Delete removes curriculum. Writes need the CSRF token.
+// seats of the department that owns it). View reads; Create logs a class and
+// uploads curriculum; Edit registers or changes a child, edits a class, clocks
+// children in and out, and sends a new guardian to Embrace; Delete removes
+// curriculum. Writes need the CSRF token.
 
 require_once '../includes/db.php';
 require_once '../includes/upload_guard.php';
+require_once '../includes/junior_church.php';
 csrf_require();
 header('Content-Type: application/json');
 
@@ -20,8 +22,9 @@ $user_id = (int) ($_SESSION['user_id'] ?? 0);
 // Children's records: until roles & permissions PR 2 this endpoint was open
 // to every signed-in member.
 api_require_can('junior_church', 'view');
-$jc_level = ['save_child' => 'edit', 'create_service' => 'create', 'upload_curriculum' => 'create',
-    'delete_curriculum' => 'delete', 'mark_attendance' => 'edit', 'mark_all_present' => 'edit'][$action] ?? null;
+$jc_level = ['save_child' => 'edit', 'create_service' => 'create', 'update_service' => 'edit', 'upload_curriculum' => 'create',
+    'delete_curriculum' => 'delete', 'mark_attendance' => 'edit', 'mark_all_present' => 'edit',
+    'clock_in' => 'edit', 'clock_out' => 'edit', 'send_guardian' => 'edit'][$action] ?? null;
 if ($jc_level !== null) {
     api_require_can('junior_church', $jc_level);
 }
@@ -65,6 +68,79 @@ function jc_date(string $raw): string
     return $d && $d->format('Y-m-d') === $raw ? $raw : '';
 }
 
+/**
+ * A class as posted by the Log class / Edit class form, checked. Returns
+ * ['ok' => false, 'field' => …, 'message' => …] or ['ok' => true, 'row' => [...], 'helpers' => [...]].
+ */
+function jc_class_from_post(PDO $pdo): array
+{
+    $date = jc_date((string) ($_POST['service_date'] ?? ''));
+    $teacher = (int) ($_POST['teacher_id'] ?? 0);
+    $topic = trim((string) ($_POST['topic'] ?? ''));
+    if ($date === '' || $teacher <= 0 || $topic === '') {
+        return ['ok' => false, 'field' => null, 'message' => 'Date, Teacher, and Topic are required.'];
+    }
+    if (mb_strlen($topic) > 255) {
+        return ['ok' => false, 'field' => 'topic', 'message' => 'Keep the topic to 255 characters.'];
+    }
+    $team = array_map('intval', perm_module_team($pdo, 'junior_church'));
+    if (!in_array($teacher, $team, true)) {
+        return ['ok' => false, 'field' => 'teacher_id', 'message' => 'Choose a teacher on the Junior Church team.'];
+    }
+    $link = jc_media_link((string) ($_POST['media_link'] ?? ''));
+    if ($link === null) {
+        return ['ok' => false, 'field' => 'media_link', 'message' => 'Paste a web link (https://…), or leave it empty.'];
+    }
+    $helpers = array_map('intval', (array) ($_POST['helper_ids'] ?? []));
+    if (array_diff(array_filter($helpers), $team)) {
+        return ['ok' => false, 'field' => 'helper_ids', 'message' => 'Choose helpers on the Junior Church team.'];
+    }
+
+    return ['ok' => true, 'helpers' => $helpers, 'row' => [
+        'service_date'         => $date,
+        'teacher_id'           => $teacher,
+        'topic'                => $topic,
+        'master_pages_covered' => mb_substr(trim((string) ($_POST['master_pages_covered'] ?? '')), 0, 100),
+        'media_link'           => $link,
+        'notes'                => trim((string) ($_POST['notes'] ?? '')),
+        'memory_verse'         => jc_text($_POST['memory_verse'] ?? '', 255),
+        'bible_passage'        => jc_text($_POST['bible_passage'] ?? '', 120),
+        'parent_note'          => jc_text($_POST['parent_note'] ?? '', 2000),
+    ]];
+}
+
+/** The posted worksheet, stored: ['ok', 'url' (null when none), 'message']. */
+function jc_class_file(): array
+{
+    if (!isset($_FILES['service_file']) || $_FILES['service_file']['error'] === UPLOAD_ERR_NO_FILE) {
+        return ['ok' => true, 'url' => null];
+    }
+    $upload = jc_store_document($_FILES['service_file'], 'service_files');
+    return $upload['ok'] ? ['ok' => true, 'url' => $upload['url']] : ['ok' => false, 'message' => $upload['error']];
+}
+
+/** Removes a class worksheet from disk, only when it is inside our own upload folder. */
+function jc_remove_class_file(?string $path): void
+{
+    if (preg_match('#^/uploads/junior_church/service_files/([A-Za-z0-9._-]+)$#', (string) $path, $m) && !str_contains($m[1], '..')) {
+        $disk = __DIR__ . '/../uploads/junior_church/service_files/' . $m[1];
+        if (is_file($disk)) {
+            @unlink($disk);
+        }
+    }
+}
+
+/** Tells a class's new teacher or new helpers (one bell each). */
+function jc_tell_class(PDO $pdo, array $userIds, string $title, string $message): void
+{
+    $stmt = $pdo->prepare("INSERT INTO system_notifications (user_id, title, message, link_url) VALUES (?, ?, ?, '/modules/junior_church/')");
+    foreach (array_unique(array_filter(array_map('intval', $userIds))) as $uid) {
+        if ($uid !== (int) ($_SESSION['user_id'] ?? 0)) {
+            $stmt->execute([$uid, $title, htmlspecialchars($message, ENT_QUOTES, 'UTF-8')]);   // the topic is typed text
+        }
+    }
+}
+
 try {
     switch ($action) {
 
@@ -97,13 +173,20 @@ try {
 
             // The latest 20 classes with their resources
             $services = $pdo->query("
-                SELECT s.*, u.first_name as teacher_fname, u.last_name as teacher_lname,
+                SELECT s.id, s.service_date, s.teacher_id, s.topic, s.master_pages_covered, s.service_file_path, s.media_link, s.notes,
+                       " . jc_details_sql($pdo, 's') . ",
+                       u.first_name as teacher_fname, u.last_name as teacher_lname,
                        (SELECT COUNT(*) FROM junior_church_attendance a WHERE a.service_id = s.id AND a.status = 'Present') as kids_present
                 FROM junior_church_services s
                 JOIN users u ON s.teacher_id = u.id
                 ORDER BY s.service_date DESC
                 LIMIT 20
             ")->fetchAll(PDO::FETCH_ASSOC);
+            $helpers = jc_helpers_for($pdo, array_column($services, 'id'));
+            foreach ($services as &$sv) {
+                $sv['helpers'] = $helpers[(int) $sv['id']] ?? [];
+            }
+            unset($sv);
 
             $curriculums = $pdo->query("SELECT * FROM junior_church_curriculum ORDER BY uploaded_at DESC")->fetchAll(PDO::FETCH_ASSOC);
 
@@ -113,7 +196,8 @@ try {
                 'teachers' => $teachers,
                 'parents' => $parents,
                 'services' => $services,
-                'curriculums' => $curriculums
+                'curriculums' => $curriculums,
+                'details_ready' => jc_details_ready($pdo),
             ]);
             break;
 
@@ -212,62 +296,106 @@ try {
         // ACTION 3: LOG A SUNDAY CLASS
         // ==========================================
         case 'create_service':
-            $service_date = jc_date((string) ($_POST['service_date'] ?? ''));
-            $teacher_id = (int) ($_POST['teacher_id'] ?? 0);
-            $topic = trim($_POST['topic'] ?? '');
-            $pages_covered = mb_substr(trim($_POST['master_pages_covered'] ?? ''), 0, 100);
-            $notes = trim($_POST['notes'] ?? '');
-            $service_file_path = null;
-
-            if ($service_date === '' || $teacher_id <= 0 || $topic === '') {
-                echo json_encode(['status' => 'error', 'message' => 'Date, Teacher, and Topic are required.']);
+            $in = jc_class_from_post($pdo);
+            if (!$in['ok']) {
+                echo json_encode(['status' => 'error', 'field' => $in['field'], 'message' => $in['message']]);
                 exit;
             }
-            if (mb_strlen($topic) > 255) {
-                echo json_encode(['status' => 'error', 'field' => 'topic', 'message' => 'Keep the topic to 255 characters.']);
+            $file = jc_class_file();
+            if (!$file['ok']) {
+                echo json_encode(['status' => 'error', 'field' => 'service_file', 'message' => $file['message']]);
                 exit;
             }
-            if (!in_array($teacher_id, array_map('intval', perm_module_team($pdo, 'junior_church')), true)) {
-                echo json_encode(['status' => 'error', 'field' => 'teacher_id', 'message' => 'Choose a teacher on the Junior Church team.']);
-                exit;
-            }
-            $media_link = jc_media_link((string) ($_POST['media_link'] ?? ''));
-            if ($media_link === null) {
-                echo json_encode(['status' => 'error', 'field' => 'media_link', 'message' => 'Paste a web link (https://…), or leave it empty.']);
-                exit;
-            }
-
-            if (isset($_FILES['service_file']) && $_FILES['service_file']['error'] !== UPLOAD_ERR_NO_FILE) {
-                $upload = jc_store_document($_FILES['service_file'], 'service_files');
-                if (!$upload['ok']) {
-                    echo json_encode(['status' => 'error', 'field' => 'service_file', 'message' => $upload['error']]);
-                    exit;
-                }
-                $service_file_path = $upload['url'];
-            }
+            $r = $in['row'];
 
             $pdo->beginTransaction();
             try {
-                $stmt = $pdo->prepare("INSERT INTO junior_church_services (service_date, teacher_id, topic, master_pages_covered, service_file_path, media_link, notes) VALUES (?, ?, ?, ?, ?, ?, ?)");
-                $stmt->execute([$service_date, $teacher_id, $topic, $pages_covered, $service_file_path, $media_link, $notes]);
+                $cols = ['service_date', 'teacher_id', 'topic', 'master_pages_covered', 'service_file_path', 'media_link', 'notes'];
+                $vals = [$r['service_date'], $r['teacher_id'], $r['topic'], $r['master_pages_covered'], $file['url'], $r['media_link'], $r['notes']];
+                if (jc_details_ready($pdo)) {
+                    array_push($cols, 'memory_verse', 'bible_passage', 'parent_note');
+                    array_push($vals, $r['memory_verse'], $r['bible_passage'], $r['parent_note']);
+                }
+                $pdo->prepare('INSERT INTO junior_church_services (' . implode(', ', $cols) . ') VALUES (' . implode(', ', array_fill(0, count($cols), '?')) . ')')
+                    ->execute($vals);
                 $new_service_id = (int) $pdo->lastInsertId();
 
-                // Every registered child on the sheet, absent until marked
+                // Every registered child on the sheet, absent until clocked in
                 $pdo->prepare("INSERT INTO junior_church_attendance (service_id, child_id, status) SELECT ?, id, 'Absent' FROM junior_church_roster")
                     ->execute([$new_service_id]);
+                $added = jc_set_helpers($pdo, $new_service_id, $in['helpers'], $r['teacher_id']);
 
-                // Tell the teacher
-                $nice_date = date('l, M jS', strtotime($service_date));
-                $notifMsg = "You have been scheduled to teach the Junior Church class on {$nice_date}. Topic: {$topic}.";
-                $pdo->prepare("INSERT INTO system_notifications (user_id, title, message, link_url) VALUES (?, 'Teaching Assignment', ?, '/modules/junior_church/')")
-                    ->execute([$teacher_id, $notifMsg]);
+                // Tell the teacher and the helpers
+                $nice_date = date('l, M jS', strtotime($r['service_date']));
+                jc_tell_class($pdo, [$r['teacher_id']], 'Teaching Assignment', "You have been scheduled to teach the Junior Church class on {$nice_date}. Topic: {$r['topic']}.");
+                jc_tell_class($pdo, $added, 'Helping in Junior Church', "You are helping in the Junior Church class on {$nice_date}. Topic: {$r['topic']}.");
 
                 $pdo->commit();
                 echo json_encode(['status' => 'success', 'message' => 'Sunday service & resources initialized. Ready for attendance!']);
             } catch (Exception $e) {
                 $pdo->rollBack();
+                if ($file['url']) {
+                    jc_remove_class_file($file['url']);
+                }
                 throw $e;
             }
+            break;
+
+        // Edit a logged class: every field, the worksheet kept, replaced or removed.
+        case 'update_service':
+            $service_id = (int) ($_POST['service_id'] ?? 0);
+            $cur = $pdo->prepare('SELECT id, teacher_id, service_file_path FROM junior_church_services WHERE id = ?');
+            $cur->execute([$service_id]);
+            $old = $cur->fetch(PDO::FETCH_ASSOC);
+            if (!$old) {
+                echo json_encode(['status' => 'error', 'message' => 'That class no longer exists.']);
+                exit;
+            }
+            $in = jc_class_from_post($pdo);
+            if (!$in['ok']) {
+                echo json_encode(['status' => 'error', 'field' => $in['field'], 'message' => $in['message']]);
+                exit;
+            }
+            $file = jc_class_file();
+            if (!$file['ok']) {
+                echo json_encode(['status' => 'error', 'field' => 'service_file', 'message' => $file['message']]);
+                exit;
+            }
+            $r = $in['row'];
+            $keepPath = $old['service_file_path'];
+            if ($file['url'] !== null || !empty($_POST['remove_file'])) {
+                $keepPath = $file['url'];   // replaced, or removed (null)
+            }
+
+            $pdo->beginTransaction();
+            try {
+                $sets = ['service_date = ?', 'teacher_id = ?', 'topic = ?', 'master_pages_covered = ?', 'service_file_path = ?', 'media_link = ?', 'notes = ?'];
+                $vals = [$r['service_date'], $r['teacher_id'], $r['topic'], $r['master_pages_covered'], $keepPath, $r['media_link'], $r['notes']];
+                if (jc_details_ready($pdo)) {
+                    array_push($sets, 'memory_verse = ?', 'bible_passage = ?', 'parent_note = ?');
+                    array_push($vals, $r['memory_verse'], $r['bible_passage'], $r['parent_note']);
+                }
+                $vals[] = $service_id;
+                $pdo->prepare('UPDATE junior_church_services SET ' . implode(', ', $sets) . ' WHERE id = ?')->execute($vals);
+                $added = jc_set_helpers($pdo, $service_id, $in['helpers'], $r['teacher_id']);
+
+                $nice_date = date('l, M jS', strtotime($r['service_date']));
+                if ((int) $old['teacher_id'] !== $r['teacher_id']) {
+                    jc_tell_class($pdo, [$r['teacher_id']], 'Teaching Assignment', "You are now teaching the Junior Church class on {$nice_date}. Topic: {$r['topic']}.");
+                }
+                jc_tell_class($pdo, $added, 'Helping in Junior Church', "You are helping in the Junior Church class on {$nice_date}. Topic: {$r['topic']}.");
+                $pdo->commit();
+            } catch (Exception $e) {
+                $pdo->rollBack();
+                if ($file['url']) {
+                    jc_remove_class_file($file['url']);
+                }
+                throw $e;
+            }
+            if ($old['service_file_path'] && $old['service_file_path'] !== $keepPath) {
+                jc_remove_class_file($old['service_file_path']);   // the replaced or removed worksheet
+            }
+            echo json_encode(['status' => 'success', 'message' => 'Class saved.']);
             break;
 
         // ==========================================
@@ -342,48 +470,99 @@ try {
         // ==========================================
         case 'fetch_attendance':
             $service_id = (int) ($_POST['service_id'] ?? $_GET['service_id'] ?? 0);
-
-            $stmt = $pdo->prepare("
-                SELECT c.id as child_id, c.child_first_name, c.child_last_name, c.picture_path, c.medical_notes,
-                       u1.first_name as parent_fname, u1.phone as parent_phone, u2.phone as parent2_phone,
-                       a.status
-                FROM junior_church_attendance a
-                JOIN junior_church_roster c ON a.child_id = c.id
-                LEFT JOIN users u1 ON c.parent_id = u1.id
-                LEFT JOIN users u2 ON c.parent2_id = u2.id
-                WHERE a.service_id = ?
-                ORDER BY c.child_first_name ASC
-            ");
-            $stmt->execute([$service_id]);
-
-            echo json_encode(['status' => 'success', 'attendance' => $stmt->fetchAll(PDO::FETCH_ASSOC)]);
+            echo json_encode(['status' => 'success', 'attendance' => jc_sheet($pdo, $service_id), 'clock_ready' => jc_clock_ready($pdo)]);
             break;
 
+        // Clock in: Present, now, by this teacher. Clock out undoes a mistaken
+        // clock-in (as Events -> Attendance does). mark_attendance is the old
+        // Present/Absent toggle, kept for a page still open from before.
+        case 'clock_in':
+        case 'clock_out':
         case 'mark_attendance':
             $service_id = (int) ($_POST['service_id'] ?? 0);
             $child_id = (int) ($_POST['child_id'] ?? 0);
-            $status = $_POST['status'] ?? '';
-
-            if (!in_array($status, ['Present', 'Absent'], true)) {
+            $in = $action === 'clock_in' || ($action === 'mark_attendance' && ($_POST['status'] ?? '') === 'Present');
+            if ($action === 'mark_attendance' && !in_array($_POST['status'] ?? '', ['Present', 'Absent'], true)) {
                 echo json_encode(['status' => 'error', 'message' => 'Unknown mark.']);
                 exit;
             }
-            if ($service_id > 0 && $child_id > 0) {
-                $stmt = $pdo->prepare("UPDATE junior_church_attendance SET status = ? WHERE service_id = ? AND child_id = ?");
-                $stmt->execute([$status, $service_id, $child_id]);
+            $known = $pdo->prepare('SELECT (SELECT COUNT(*) FROM junior_church_services WHERE id = ?) + (SELECT COUNT(*) FROM junior_church_roster WHERE id = ?)');
+            $known->execute([$service_id, $child_id]);
+            if ($service_id <= 0 || $child_id <= 0 || (int) $known->fetchColumn() !== 2) {
+                echo json_encode(['status' => 'error', 'message' => 'That class or child no longer exists.']);
+                exit;
             }
-            echo json_encode(['status' => 'success']);
+            if ($in) {
+                $r = jc_clock_in($pdo, $service_id, $child_id, $user_id);
+                echo json_encode(['status' => 'success', 'already' => $r['already'], 'checked_in_at' => $r['at']]);
+            } else {
+                jc_clock_out($pdo, $service_id, $child_id);
+                echo json_encode(['status' => 'success']);
+            }
             break;
 
         case 'mark_all_present':
             $service_id = (int) ($_POST['service_id'] ?? 0);
             if ($service_id > 0) {
-                $stmt = $pdo->prepare("UPDATE junior_church_attendance SET status = 'Present' WHERE service_id = ?");
-                $stmt->execute([$service_id]);
-                echo json_encode(['status' => 'success', 'message' => 'All children marked present!']);
+                $pdo->beginTransaction();
+                $n = jc_clock_in_all($pdo, $service_id, $user_id);
+                $pdo->commit();
+                echo json_encode(['status' => 'success', 'message' => 'All children marked present!', 'clocked_in' => $n]);
             } else {
                 echo json_encode(['status' => 'error', 'message' => 'Invalid service ID.']);
             }
+            break;
+
+        // A guardian not in the member list: created as a first timer in the
+        // Embrace queue with the fields the desk must fill; Embrace completes
+        // the rest. Returns the new member so the form can choose them.
+        case 'send_guardian':
+            $chk = jc_guardian_check($_POST);
+            if (!$chk['ok']) {
+                echo json_encode(['status' => 'error', 'field' => $chk['field'], 'message' => $chk['message']]);
+                exit;
+            }
+            $g = $chk['fields'];
+            $existing = jc_member_by_phone($pdo, $g['phone']);
+            if ($existing) {
+                echo json_encode(['status' => 'error', 'field' => 'phone',
+                    'message' => 'This phone is on ' . trim($existing['first_name'] . ' ' . $existing['last_name']) . '\'s profile. Choose them in the list.',
+                    'existing' => ['id' => (int) $existing['id'], 'first_name' => $existing['first_name'], 'last_name' => $existing['last_name'], 'phone' => $existing['phone']]]);
+                exit;
+            }
+            if ($g['email'] !== null) {
+                $em = $pdo->prepare('SELECT id FROM users WHERE email = ? LIMIT 1');
+                $em->execute([$g['email']]);
+                if ($em->fetch()) {
+                    echo json_encode(['status' => 'error', 'field' => 'email', 'message' => 'This email is on another profile. Leave it empty.']);
+                    exit;
+                }
+            }
+            $new_id = jc_guardian_create($pdo, $g);
+
+            // Best effort from here: the guardian exists, so a failure is logged, not reported.
+            try {
+                require_once __DIR__ . '/../includes/reach_helpers.php';
+                reach_mark_visited_church($pdo, $g['phone'], $new_id);
+                if ($g['email'] !== null) {
+                    require_once __DIR__ . '/../includes/campaigns/bootstrap.php';
+                    email_capture_after_save($pdo, $new_id, $g['email'], 'staff', $user_id, false);
+                }
+                $full = htmlspecialchars($g['first_name'] . ' ' . $g['last_name'], ENT_QUOTES, 'UTF-8');   // the bell has rendered text as HTML
+                $idi = perm_module_team($pdo, 'idi');
+                $notif = $pdo->prepare('INSERT INTO system_notifications (user_id, title, message, link_url) VALUES (?, ?, ?, ?)');
+                foreach (array_diff(perm_module_leaders($pdo, 'embrace', 'hod'), $idi) as $uid) {
+                    $notif->execute([$uid, 'New First Timer', "{$full} was added from Junior Church as a child's guardian. Please complete their details.", '/modules/embrace/']);
+                }
+                foreach ($idi as $uid) {
+                    $notif->execute([$uid, 'New Connect Card Profile', "A profile for {$full} was created from Junior Church (a child's guardian). Please review it.", '/modules/congregation/']);
+                }
+            } catch (Throwable $e) {
+                error_log('Junior Church guardian follow-up for user ' . $new_id . ' failed: ' . $e->getMessage());
+            }
+
+            echo json_encode(['status' => 'success', 'message' => 'Sent to Embrace.',
+                'member' => ['id' => $new_id, 'first_name' => $g['first_name'], 'last_name' => $g['last_name'], 'phone' => $g['phone']]]);
             break;
 
         default:
