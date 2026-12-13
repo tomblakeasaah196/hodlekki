@@ -114,6 +114,18 @@ already runs first on everything that matters, CLI included (a prepend set in
 files and never deployed. The prepend stays an optional extra, and the two are
 idempotent together.
 
+**A slow page says where its startup went.** `includes/db.php` calls
+`hod_monitor_mark()` after each startup step (in memory, no I/O), and a slow
+page's record carries them as context: `session_ms`, `db_ms`, `signin_ms`,
+`startup_ms` (ms since the request began, when that step had finished), plus
+`db_tries` when the database needed a second or third try (a MariaDB restart:
+`includes/db_connect.php` waits 1 s, then 2 s). A slow page whose `startup_ms`
+is most of its time never reached its own code (problem #113).
+
+**Dropped as noise:** CSP reports naming a `*-extension://` address, and a
+`media-src` block of a `data:` URL with no source file (problem #134: a browser
+extension's sound; this site plays no media from `data:` URLs).
+
 The intake allows 60 reports a minute per address (checked before anything is
 read) and 3,000 a minute in all, counting only reports with a valid token. Each
 record is stored on its own: one the database refuses is skipped with a log

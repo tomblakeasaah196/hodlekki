@@ -10,6 +10,33 @@ require_once __DIR__ . '/status_ladder.php';
 // still owed.
 const EMBRACE_FINAL_FOLLOWUP_STATUSES = ['Completed', 'Unreachable'];
 
+// The outcomes "Log the call" may save (modules/embrace/index.php, Outcome).
+// The live column refused Unreachable and In_Progress until migration
+// 20261227090000_embrace_followup_status_text.sql (monitor problem #136).
+const EMBRACE_LOG_OUTCOMES = ['Completed', 'Unreachable', 'In_Progress'];
+
+/** The posted Outcome if it is one "Log the call" offers, else null. */
+function embrace_log_outcome(mixed $value): ?string
+{
+    $value = is_string($value) ? trim($value) : '';
+
+    return in_array($value, EMBRACE_LOG_OUTCOMES, true) ? $value : null;
+}
+
+/**
+ * True when the database refused a value as not fitting its column (MySQL /
+ * MariaDB 1265 "Data truncated", strict mode): before the migration above has
+ * run, embrace_followups.status still refuses two of the outcomes.
+ */
+function embrace_value_refused(Throwable $e): bool
+{
+    if (!$e instanceof PDOException) {
+        return false;
+    }
+
+    return (int) ($e->errorInfo[1] ?? 0) === 1265 || str_contains($e->getMessage(), ' 1265 ');
+}
+
 /**
  * SQL condition for "this person is in the Embrace pipeline" (the active
  * list), over users aliased $alias. The Archive is everyone else with a

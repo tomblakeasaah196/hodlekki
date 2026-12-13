@@ -63,3 +63,13 @@ $withAmp = array_merge($catalog, [
 eq('AMP matched, Amplified Classic ignored', 'amp-1', bible_api_match($withAmp, 'AMP')['id'] ?? null);
 eq('unknown code', null, bible_api_match($catalog, 'XYZ'));
 eq('copyright HTML flattened', 'Copyright © 1982 Thomas Nelson. Used by permission.', bible_api_plain('<p>Copyright &copy; 1982 Thomas Nelson.<br>Used by permission.</p>'));
+
+// Monitor problem #126: a licensed search waits on API.Bible, so the endpoint
+// marks it an expected outside call; the local KJV search stays timed.
+$endpoint = (string) file_get_contents(dirname(__DIR__, 2) . '/api/bible_api.php');
+$kjvAt = strpos($endpoint, 'bible_kjv_search(');
+$quietAt = strpos($endpoint, "hod_monitor_context(['not_slow' => true]);");
+$apiAt = strpos($endpoint, 'bible_api_search(');
+eq('licensed search is marked not slow, after the KJV path and before the API.Bible call', true,
+    $kjvAt !== false && $quietAt !== false && $apiAt !== false && $kjvAt < $quietAt && $quietAt < $apiAt);
+eq('…and only there', 1, substr_count($endpoint, "'not_slow'"));

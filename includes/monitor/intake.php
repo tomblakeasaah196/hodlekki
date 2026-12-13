@@ -311,6 +311,11 @@ function monitor_intake_csp_events(string $body, string $contentType, array $ser
         if (preg_match('#(chrome|moz|safari(-web)?)-extension#i', $r['blocked'] . $r['source'])) {
             continue;   // a browser extension, not this site
         }
+        if ($directive === 'media-src' && preg_match('/^data(:|$)/i', trim($r['blocked'])) && trim($r['source']) === '') {
+            // A data: sound or video with no file behind it: an extension again
+            // (problem #134). This site plays no media from data: URLs.
+            continue;
+        }
         $page = monitor_intake_page($r['document']);
         $report = $r['disposition'] === 'report';
         $title = 'CSP ' . ($report ? 'would block' : 'blocked') . ' ' . $blocked . ' (' . $directive . ')';

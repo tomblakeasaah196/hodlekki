@@ -427,11 +427,15 @@ try {
         case 'log_followup':
             $followup_id = filter_var($_POST['followup_id'] ?? '', FILTER_VALIDATE_INT);
             $visitor_id = filter_var($_POST['visitor_id'] ?? '', FILTER_VALIDATE_INT);
-            $status = $_POST['status'] ?? 'Completed';
+            $status = embrace_log_outcome($_POST['status'] ?? 'Completed');
             $notes = trim($_POST['followup_notes'] ?? '');
             
             if(!$followup_id || !$visitor_id) {
                 echo json_encode(['status'=>'error', 'message'=>'Missing identifiers.']); 
+                exit;
+            }
+            if ($status === null) {
+                echo json_encode(['status' => 'error', 'message' => 'Pick an outcome, then save.']);
                 exit;
             }
 
@@ -494,6 +498,12 @@ try {
                 echo json_encode(['status' => 'success', 'message' => 'Follow-up result logged securely.']);
             } catch (Exception $e) {
                 $pdo->rollBack();
+                // Only in the minutes between a deploy and its migration
+                // (problem #136): a clear message, nothing saved, no error.
+                if (embrace_value_refused($e)) {
+                    echo json_encode(['status' => 'error', 'message' => 'Not saved yet. Try again in a few minutes.']);
+                    break;
+                }
                 throw $e;
             }
             break;

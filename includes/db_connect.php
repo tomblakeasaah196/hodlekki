@@ -29,7 +29,11 @@ if (!function_exists('hod_db_connect')) {
         $sleep ??= static function (int $seconds): void { sleep($seconds); };
         for ($attempt = 1; ; $attempt++) {
             try {
-                return $connect();
+                $pdo = $connect();
+                if ($attempt > 1 && function_exists('hod_monitor_mark')) {
+                    hod_monitor_mark('db_tries', $attempt);   // a slow page says why (monitor #113)
+                }
+                return $pdo;
             } catch (PDOException $e) {
                 if ($attempt >= $tries || !hod_db_is_transient($e)) {
                     throw $e;

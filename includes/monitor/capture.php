@@ -12,6 +12,8 @@
  *   hod_monitor_report($e, $context)    a caught exception worth knowing about
  *   hod_monitor_note($level, $message)  any other problem (a failed send, a refused call)
  *   hod_monitor_context([...])          more about this request (e.g. ['not_slow' => true])
+ *   hod_monitor_mark('db')              a startup step finished (db.php); a slow page's
+ *                                       record says where its first seconds went
  *
  * What it records: PHP warnings, notices and deprecations (those error_reporting
  * reports), uncaught exceptions, fatal errors (memory, time limit, compile),
@@ -60,6 +62,7 @@ if (!function_exists('hod_monitor_install')) {
             'cron'      => null,
             'bg_due'    => false,
             'context'   => [],
+            'marks'     => [],
         ];
 
         if ($cli) {
@@ -94,6 +97,46 @@ if (!function_exists('hod_monitor_context')) {
         if (isset($GLOBALS['hod_monitor'])) {
             $GLOBALS['hod_monitor']['context'] = array_merge($GLOBALS['hod_monitor']['context'], $context);
         }
+    }
+}
+
+if (!function_exists('hod_monitor_mark')) {
+    /**
+     * A startup step finished: kept as ms since the request began (or $value,
+     * e.g. how many connection tries it took). In memory only, no I/O. Read
+     * back only for a slow page (problem #113, 13 Dec 2026: guests' GET / took
+     * 3-8 s before the dashboard code ever ran).
+     */
+    function hod_monitor_mark(string $step, ?int $value = null): void
+    {
+        if (isset($GLOBALS['hod_monitor'])) {
+            $GLOBALS['hod_monitor']['marks'][$step] = $value
+                ?? (int) round((microtime(true) - (float) $GLOBALS['hod_monitor']['started']) * 1000);
+        }
+    }
+}
+
+if (!function_exists('hod_monitor_startup_context')) {
+    /**
+     * A slow page's startup marks as context: when each step of includes/db.php
+     * had finished, in ms since the request began ('session_ms', 'db_ms',
+     * 'signin_ms', 'startup_ms'), and 'db_tries' when the database needed more
+     * than one try (a MariaDB restart: includes/db_connect.php waits 1 s, then
+     * 2 s). Numbers only: nothing about the person.
+     */
+    function hod_monitor_startup_context(array $marks): array
+    {
+        $out = [];
+        foreach (['session', 'db', 'signin', 'startup'] as $step) {
+            if (isset($marks[$step])) {
+                $out[$step . '_ms'] = (int) $marks[$step];
+            }
+        }
+        if ((int) ($marks['db_tries'] ?? 1) > 1) {
+            $out['db_tries'] = (int) $marks['db_tries'];
+        }
+
+        return $out;
     }
 }
 
@@ -192,6 +235,7 @@ if (!function_exists('hod_monitor_on_shutdown')) {
                         'level'       => 'slow',
                         'message'     => 'Slow ' . ($req['source'] === 'api' ? 'call' : 'page') . ': ' . number_format($ms / 1000, 1) . ' s',
                         'duration_ms' => $ms,
+                        'context'     => hod_monitor_startup_context($st['marks'] ?? []),
                         'force'       => true,
                     ]);
                 }

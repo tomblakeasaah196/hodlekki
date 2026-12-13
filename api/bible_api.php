@@ -135,6 +135,10 @@ try {
                 // jump there, no search call needed.
                 bible_ok(['ref' => $ref, 'translation' => $t, 'total' => 0, 'results' => [], 'terms' => [], 'page' => 1, 'per_page' => $per]);
             }
+            // A licensed search waits on API.Bible (3-4 s from this host): an
+            // expected outside call, not a slow page (monitor problem #126).
+            // The screen shows "Searching…" meanwhile. KJV search stays timed.
+            hod_monitor_context(['not_slow' => true]);
             $r = bible_api_search($pdo, $t, $query, $scope, $per, ($page - 1) * $per);
             if (!$r['ok']) {
                 bible_fail($r['message'], $r['code']);
