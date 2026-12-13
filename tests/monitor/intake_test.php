@@ -139,6 +139,20 @@ $modern = json_encode([
 $e2 = monitor_intake_csp_events((string) $modern, 'application/reports+json', $server, null, $now);
 eq('a Reporting API batch: one real violation kept (extension and other report types dropped)', 1, count($e2));
 eq('an enforced block is a warning, other sites by host and path', 'CSP blocked i.ytimg.com/vi/abc/hq.jpg (img-src)', $e2[0]['title']);
+// Problem #134: an extension's data: sound with no source file is noise; one with a file is ours
+$dataMedia = json_encode([
+    ['type' => 'csp-violation', 'body' => ['documentURL' => 'https://hodlekki.org/modules/embrace/', 'effectiveDirective' => 'media-src', 'blockedURL' => 'data', 'disposition' => 'enforce']],
+    ['type' => 'csp-violation', 'body' => ['documentURL' => 'https://hodlekki.org/auth/login', 'effectiveDirective' => 'media-src', 'blockedURL' => 'data:audio/mpeg;base64,AAAA', 'disposition' => 'enforce']],
+    ['type' => 'csp-violation', 'body' => ['documentURL' => 'https://hodlekki.org/sermons.php', 'effectiveDirective' => 'media-src', 'blockedURL' => 'data', 'disposition' => 'enforce', 'sourceFile' => 'https://hodlekki.org/assets/js/player.js']],
+]);
+$e3 = monitor_intake_csp_events((string) $dataMedia, 'application/reports+json', $server, null, $now);
+eq('a data: media block with no source file is dropped; one from our own file is kept', 1, count($e3));
+eq('…the one kept names its file', 'media-src', $e3[0]['exception_class'] ?? null);
+$e4 = monitor_intake_csp_events((string) json_encode(['csp-report' => ['document-uri' => 'https://hodlekki.org/modules/embrace/', 'effective-directive' => 'media-src', 'blocked-uri' => 'data', 'disposition' => 'enforce']]), 'application/csp-report', $server, null, $now);
+eq('…the same in the older report-uri format', 0, count($e4));
+$e5 = monitor_intake_csp_events((string) json_encode(['csp-report' => ['document-uri' => 'https://hodlekki.org/', 'effective-directive' => 'img-src', 'blocked-uri' => 'data', 'disposition' => 'enforce']]), 'application/csp-report', $server, null, $now);
+eq('…other directives still report data: blocks', 1, count($e5));
+
 monitor_store_all($db, monitor_intake_csp_events((string) $legacy, 'application/csp-report', $server, null, $now));
 monitor_store_all($db, monitor_intake_csp_events((string) str_replace('finance', 'events', $legacy), 'application/csp-report', $server, null, $now));
 eq('the same violation on two pages is one problem, with both pages', 2,
