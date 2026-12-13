@@ -256,6 +256,8 @@ jobs:
           php tests/status_ladder_test.php
           # Embrace: when each first timer came to church (same union, named).
           php tests/embrace_visits_test.php
+          # Embrace: "Log the call" outcomes fit the column (monitor #136).
+          php tests/embrace_followup_outcome_test.php
 
       - name: Trainings tests (the new HOD Academy)
         run: |
