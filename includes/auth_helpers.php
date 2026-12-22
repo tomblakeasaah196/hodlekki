@@ -273,6 +273,16 @@ function auth_remember_notice(string $notice): void
 }
 
 /**
+ * The page token (includes/csrf.php) of a device that stays signed in, made from the device's own secret. PHP's
+ * session ends after a quiet spell and the next request starts another; with a random token each time, every page
+ * still open then held the wrong one, and so did the loser of two requests renewing at once.
+ */
+function auth_remember_page_token(string $validator): string
+{
+    return hash_hmac('sha256', 'hod-page-token', $validator);
+}
+
+/**
  * Keep this device signed in. Called by api/auth_api.php after a successful
  * password sign-in when "Keep me signed in" is ticked.
  */
@@ -319,6 +329,7 @@ function auth_remember_issue(PDO $pdo, int $userId): bool
         $_SESSION['auth_remember_selector'] = $selector;
         $_SESSION['auth_remember_hash'] = $hash;
         $_SESSION['auth_remember_touched'] = time();
+        $_SESSION['_csrf'] = auth_remember_page_token($validator);   // CSRF_SESSION_KEY
         return true;
     } catch (Throwable $e) {
         error_log('auth_remember_issue: ' . $e->getMessage());
@@ -445,6 +456,7 @@ function auth_remember_resume(PDO $pdo, string $cookie): ?int
     $_SESSION['auth_remember_selector'] = $selector;
     $_SESSION['auth_remember_hash'] = $newHash;
     $_SESSION['auth_remember_touched'] = time();
+    $_SESSION['_csrf'] = auth_remember_page_token($validator);   // CSRF_SESSION_KEY
 
     return $userId;
 }

@@ -84,10 +84,10 @@ Four steps make it complete, in this order:
 | | Google (Meet) | Google withdrew access (`invalid_grant`); amber when the client or `INTEGRATIONS_VAULT_KEY` is missing, not connected, or the last call was refused for the client or a permission (docs/INTEGRATIONS.md) | yes |
 | | Backups | no database backup in `~/backups/hodlc` within 26 h (amber: half the size of the last, uploads over 8 days) | yes |
 | | PHP (web) | below 8.3, a required extension missing, or `display_errors` on | yes |
-| | Server speed settings | (amber only) OPcache off, full, or below 95% warm hit rate; no early response | — |
+| | Server speed settings | (amber only) OPcache off, full, or below 95% warm hit rate; no early response; the site not kept awake for 15 minutes (section 9b) | — |
 | | Log files | (amber) over 100 MB in all, or one over 50 MB | — |
 | | Last deploy | the last deploy never finished; amber when main is not on the server 30 min later | yes |
-| Real users | Speed on phones, on computers | p75 of LCP, INP, CLS or TTFB in the "poor" band over 7 days (amber: needs improvement) | — |
+| Real users | Speed on phones, on computers | p75 of LCP, INP, CLS or TTFB in the "poor" band (amber: needs improvement) over 7 days, or 14 when a week has under 20 visits; only visits since the last speed fix (section 9) | — |
 
 Facts that are slow to gather (SMTP sign-in, BulkSMS balance, cPanel quota, the
 real-user roll-up) refresh hourly; the rest every 5 minutes. PHP and OPcache are
@@ -331,6 +331,42 @@ per page view); the cron stores them in `monitor_rum` (14 days) and rolls them
 up hourly into `monitor_rum_daily` (p75 and good / needs improvement / poor
 per day, page, device, metric). `MONITOR_RUM_SAMPLE` thins them if traffic grows.
 
+**The two lights on Health** (the owner's choices, 22 Dec 2026;
+`monitor_rum_recent()`) look back 7 days, or 14 when there were fewer than 20
+visits, and judge only visits since the last speed fix went live: older ones
+say nothing about the site now. Under 20 visits they say Waiting. After a change
+that makes pages faster, give `MONITOR_RUM_FIX` in `rum.php` a new name: the
+first cron run after the deploy starts the count again (`monitor_state`
+`rum_since`). The Speed screen always shows every visit.
+
+Robots are not visitors: a browser driven by a program (`navigator.webdriver`)
+sends no speed report, and one whose user agent says it is a robot is not kept.
+
+---
+
+## 9b. Keeping the site awake
+
+Measured on the server, 22 Dec 2026: the hosting plan reads at most **1 MB a
+second** from disk (CloudLinux `lveio`), and the web PHP stops after about five
+idle minutes, taking its compiled code with it. The first visitor after a quiet
+spell waited for both: 1.4 MB of page code took 1.35 s from disk, the 66 KJV
+book files 4.06 s (0.01 s from memory).
+
+So `cron/monitor.php` ends every run with `monitor_warm_run()`
+(`includes/monitor/warm.php`):
+
+1. it reads the site's PHP files and the KJV search file, 2 s at most, so the
+   server keeps them in memory (milliseconds when they are there already);
+2. it sends one request to `/api/monitor_warm.php`, signed with the monitor's
+   key: the web PHP stays up and compiles what it does not hold yet. No session,
+   no database. The whole site takes 26 MB of the 128 MB OPcache; it stops when
+   24 MB are left.
+
+A few files are always left over (`left`): two endpoints that each declare a
+helper of the same name cannot be compiled in one request. They compile when used.
+Health → Server speed settings says "Kept awake every minute", and turns amber
+after 15 minutes without an answer. `MONITOR_WARM=0` in `.env` switches it off.
+
 ---
 
 ## 10. Data
@@ -422,8 +458,8 @@ SQLite, and again in the integration job on **MySQL 8.0 and MariaDB 10.11**
 `redact.php`, `keys.php` (secret, hashes, intake tokens, probe signature),
 `store.php` (record, spool, flush, web facts), `logscan.php`, `checks.php`,
 `rum.php`, `intake.php`, `probe.php`, `brief.php`, `alerts.php`, `wall.php`,
-`browser.php` (the tag), `bootstrap.php` (everything + `monitor_user_can()`).
-`api/monitor_api.php`, `api/monitor_intake.php`, `api/monitor_probe.php`,
+`warm.php` (keeping the site awake), `browser.php` (the tag), `bootstrap.php` (everything + `monitor_user_can()`).
+`api/monitor_api.php`, `api/monitor_intake.php`, `api/monitor_probe.php`, `api/monitor_warm.php`,
 `cron/monitor.php`, `bin/monitor.php`, `monitor_confirm.php` (on the standalone
 layout, `includes/ui/standalone.php`), `assets/js/monitor.js`,
 `.github/workflows/monitor-probe.yml`, `db/migrations/20261125090000_monitor_core.sql`,

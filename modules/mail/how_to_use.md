@@ -50,6 +50,8 @@ Open **Mail**, then **Mailboxes**.
   *Read, send and assign*, *Manage*. Mail admins do not read a mailbox unless a line gives them access.
 - **Reset password**, **Suspend** / **Resume**, **Storage limit**, **Automatic reply**, **Remove mailbox** (type the
   address to confirm: its mail is deleted on the server).
+- **Needs a new password**: the mail server refused the mailbox twice. The app tries it again after an hour and after
+  six; if it still shows, press **Reset password**. Phones and Outlook signed in to that mailbox then stop.
 - **AI in Mail** (Health tab): once the owner confirms the Gemini plan is paid, **Record paid plan**, then **Turn on**
   per mailbox (any mailbox, personal and pastoral ones too). People also need *AI summaries and draft replies in Mail* in
   Roles & permissions.

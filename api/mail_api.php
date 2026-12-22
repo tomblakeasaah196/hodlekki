@@ -151,6 +151,7 @@ try {
         $message = match ($result['status']) {
             'busy' => 'Already checking. New mail arrives in a moment.',
             'skipped' => 'This mailbox needs a new password. Ask a mail admin.',
+            'waiting' => 'The mail server refused the sign-in. Trying again in a few minutes.',
             default => $added > 0 ? $added . ' new message' . ($added === 1 ? '.' : 's.') : 'Up to date.',
         };
         $counts = [];

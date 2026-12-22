@@ -76,11 +76,17 @@ function monitor_intake_beacon(string $body, array $server, ?array $session, ?in
         }
     }
     $rum = null;
-    if (isset($p['rum']) && is_array($p['rum'])) {
+    if (isset($p['rum']) && is_array($p['rum']) && !monitor_intake_is_robot($req['ua'])) {
         $rum = ['rum' => $p['rum'], 'page' => $page, 'device' => $req['device'] ?: monitor_device_class($req['ua']), 'at' => $now];
     }
 
     return ['ok' => true, 'status' => 204, 'events' => $events, 'rum' => $rum];
+}
+
+/** A robot that says it is one: its visits are nobody's experience of the site. */
+function monitor_intake_is_robot(string $ua): bool
+{
+    return (bool) preg_match('/HeadlessChrome|bot\b|crawl|spider|Lighthouse|PhantomJS/i', $ua);
 }
 
 /** A line, column or time a browser sent, if it is a sane whole number (it fits an INT column). */

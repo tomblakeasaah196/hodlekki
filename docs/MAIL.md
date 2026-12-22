@@ -114,8 +114,11 @@ key lost: `bin/mail_rekey.php --reset-all`.
 
 12 months copied (headers, text, FULLTEXT); bodies over 1 MB, older mail and every attachment read live. Batches
 of 40, newest first; CONDSTORE flags; a changed UIDVALIDITY re-reads the folder; one sync per mailbox at a time
-(`GET_LOCK`); a blip (timeout, unreachable) is retried once. A refused password marks the mailbox `needs_reset` and
-tells the mail admins once. `mail_messages.is_auto` marks out-of-office answers and delivery reports.
+(`GET_LOCK`); a blip (timeout, unreachable, or a server that says it cannot check passwords now) is retried once. A
+refused password is not believed at once, because a mail server that is restarting refuses good ones (11 Dec 2026): the
+mailbox is tried again after 5 minutes, and a second refusal marks it `needs_reset` and tells the mail admins once. It is
+tried twice more, after 1 h and 6 h, and becomes active by itself if one works; then it waits for Reset password
+(`Sync/Refusals.php`, kept in `mail_settings` `sync.refused`). `mail_messages.is_auto` marks out-of-office answers and delivery reports.
 `mail_accounts.change_stamp` moves on every change a list shows. Event `mail.received` (new Inbox mail, not a first
 copy, not older than 48 h) for PR 4's listeners in `includes/mail/Listeners/`.
 

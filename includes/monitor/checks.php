@@ -512,8 +512,11 @@ function monitor_warm_hit_rate(array $f): ?float
     return $loads >= 200 ? round(100 * (int) $f['hits'] / $loads, 1) : null;
 }
 
-/** Server speed settings (learned from HQ's speedFrom()). Never 'bad'. */
-function monitor_check_speed(?array $web): array
+/**
+ * Server speed settings (learned from HQ's speedFrom()). Never 'bad'.
+ * $warm: monitor_warm_state(), what keeps the site awake (includes/monitor/warm.php).
+ */
+function monitor_check_speed(?array $web, array $warm = [], ?int $now = null): array
 {
     $label = 'Server speed settings';
     if (!$web) {
@@ -532,13 +535,24 @@ function monitor_check_speed(?array $web): array
         $problems[] = 'OPcache is full or misses often' . ($rate !== null ? " ({$rate}% from memory)" : '') . (!empty($web['restarts']) ? ', and it has had to start again for lack of room' : '');
         $fixes[] = 'Ask the host for more OPcache memory (memory_consumption=256, max_accelerated_files=32531).';
     }
+    $awake = '';
+    if ($warm) {
+        $now ??= monitor_time();
+        $last = (int) ($warm['ok_at'] ?? $warm['since'] ?? $now);
+        if ($now - $last > 900) {
+            $problems[] = 'the site is no longer kept awake: its own request has had no answer for ' . (int) round(($now - $last) / 60) . ' minutes (HTTP ' . (int) ($warm['http'] ?? 0) . '), so the first visitor after a quiet spell waits';
+            $fixes[] = 'docs/monitor.md, "Keeping the site awake".';
+        } elseif (!empty($warm['ok_at'])) {
+            $awake = ' Kept awake every minute.';
+        }
+    }
     if ($problems) {
         return monitor_check('speed', 'Server', $label, 'warn', ucfirst(implode('; ', $problems)) . '.', implode(' ', $fixes));
     }
 
     return monitor_check('speed', 'Server', $label, 'ok', 'PHP (' . $web['sapi'] . ') answers before slow work is done; OPcache serves '
         . ($rate !== null ? $rate . '% of code from memory after each file\'s first load' : 'code from memory')
-        . (isset($web['cached_files']) ? ' (' . number_format((int) $web['cached_files']) . ' files' . (isset($web['free_mb']) ? ', ' . $web['free_mb'] . ' MB free' : '') . ')' : '') . '.');
+        . (isset($web['cached_files']) ? ' (' . number_format((int) $web['cached_files']) . ' files' . (isset($web['free_mb']) ? ', ' . $web['free_mb'] . ' MB free' : '') . ')' : '') . '.' . $awake);
 }
 
 /** Error log sizes. */
@@ -739,14 +753,15 @@ function monitor_vital_text(string $metric, int $v): string
     };
 }
 
-/** Real-user speed for one kind of device: p75 of each vital over 7 days. */
+/** Real-user speed for one kind of device: p75 of each vital over the visits monitor_rum_recent() picks. */
 function monitor_check_rum(string $device, array $agg): array
 {
     $key = 'rum_' . $device;
     $label = $device === 'phone' ? 'Real-user speed: phones' : 'Real-user speed: computers';
     $n = (int) ($agg['n'] ?? 0);
+    $when = !empty($agg['since']) ? 'since the last speed fix (' . monitor_fmt((int) $agg['since'], 'j M, H:i') . ')' : 'in ' . (int) ($agg['days'] ?? 7) . ' days';
     if ($n < 20) {
-        return monitor_check($key, 'Real users', $label, 'unknown', 'Not enough visits measured yet (' . $n . ' in 7 days; 20 needed).');
+        return monitor_check($key, 'Real users', $label, 'unknown', 'Not enough visits measured yet (' . $n . ' ' . $when . '; 20 needed).');
     }
     $parts = [];
     $worst = 'good';
@@ -761,7 +776,7 @@ function monitor_check_rum(string $device, array $agg): array
         }
     }
     $state = $worst === 'poor' ? 'bad' : ($worst === 'ni' ? 'warn' : 'ok');
-    $detail = '75% of ' . number_format($n) . ' visits in 7 days were at least this fast: ' . implode(', ', $parts) . '.'
+    $detail = '75% of ' . number_format($n) . ' visits ' . $when . ' were at least this fast: ' . implode(', ', $parts) . '.'
         . (!empty($agg['worst_page']) ? ' Slowest page: ' . $agg['worst_page'] . '.' : '');
 
     return monitor_check($key, 'Real users', $label, $state, $detail, $state === 'ok' ? null : 'Open Speed for the pages and metrics behind it.');
@@ -1281,7 +1296,10 @@ function monitor_checks_run(PDO $pdo, PDO $db, bool $slow = false): array
         $web = json_decode((string) @file_get_contents($dir . '/web.json'), true) ?: null;
     }
     $safe('php', 'Server', 'PHP (web)', fn () => monitor_check_php($web, $now));
-    $safe('speed', 'Server', 'Server speed settings', fn () => monitor_check_speed($web));
+    $safe('speed', 'Server', 'Server speed settings', function () use ($web, $db, $now) {
+        require_once __DIR__ . '/warm.php';
+        return monitor_check_speed($web, monitor_warm_on() ? monitor_warm_state($db) : [], $now);
+    });
     $safe('logs', 'Server', 'Log files', fn () => monitor_check_logs(monitor_facts_logs()));
     $safe('permissions_expiry', 'Background jobs', 'Seat end dates', function () use ($pdo) {
         require_once dirname(__DIR__) . '/permissions/expiry.php';
@@ -1314,7 +1332,7 @@ function monitor_checks_run(PDO $pdo, PDO $db, bool $slow = false): array
     require_once __DIR__ . '/rum.php';
     $rum = [];
     $safe('rum_phone', 'Real users', 'Real-user speed: phones', function () use ($db, &$rum) {
-        $rum = monitor_rum_summary($db, 7);
+        $rum = monitor_rum_recent($db);
         return monitor_check_rum('phone', $rum['phone'] ?? []);
     });
     $safe('rum_desktop', 'Real users', 'Real-user speed: computers', fn () => monitor_check_rum('desktop', $rum['desktop'] ?? []));

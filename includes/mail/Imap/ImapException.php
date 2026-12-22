@@ -44,6 +44,12 @@ class ImapException extends RuntimeException
         return new self("{$host} is not answering.", 'timeout');
     }
 
+    /** It answered, but could not check a password just now: a blip like a timeout, never a wrong password. */
+    public static function busy(string $host): self
+    {
+        return new self("{$host} cannot sign anyone in just now.", 'timeout');
+    }
+
     public static function protocol(string $detail): self
     {
         return new self("Unexpected answer from the mail server: {$detail}", 'protocol');

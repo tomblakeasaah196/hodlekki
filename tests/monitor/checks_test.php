@@ -43,6 +43,13 @@ $web = ['at' => $now, 'php' => '8.3.14', 'sapi' => 'litespeed', 'memory_limit' =
         'opcache' => true, 'hits' => 3654, 'misses' => 744, 'cached_files' => 744, 'free_mb' => 101, 'restarts' => 0, 'display_errors' => false, 'prepend' => false,
         'extensions' => array_fill_keys(['pdo_mysql', 'mbstring', 'openssl', 'curl', 'json', 'gd', 'zip', 'dom', 'xml', 'simplexml', 'xmlwriter', 'zlib', 'iconv', 'ctype', 'sodium', 'intl', 'exif'], true) + ['fileinfo' => false]];
 eq('speed settings fine', 'ok', monitor_check_speed($web)['state']);
+$warm = ['at' => $now, 'ok_at' => $now - 60, 'since' => $now - 86400, 'http' => 200];
+has('kept awake: says so', monitor_check_speed($web, $warm, $now)['detail'], 'Kept awake every minute');
+eq('one missed minute is nothing', 'ok', monitor_check_speed($web, ['ok_at' => $now - 600, 'http' => 0] + $warm, $now)['state']);
+$asleep = monitor_check_speed($web, ['ok_at' => $now - 1800, 'http' => 403] + $warm, $now);
+eq('no answer for half an hour: worth a look', 'warn', $asleep['state']);
+has('…with the reason', $asleep['detail'], '30 minutes (HTTP 403)');
+eq('it has never been answered since it began', 'warn', monitor_check_speed($web, ['ok_at' => null, 'since' => $now - 1800, 'http' => 0], $now)['state']);
 eq('OPcache off: worth a look', 'warn', monitor_check_speed(['opcache' => false] + $web)['state']);
 eq('PHP fine without fileinfo (the code has fallbacks)', 'ok', monitor_check_php($web, $now)['state']);
 has('…and says so', monitor_check_php($web, $now)['detail'], 'without fileinfo');
@@ -235,6 +242,8 @@ eq('no EDGE_TOKEN in .env: the lock is off', 'warn', $byKey(monitor_check_outsid
 // ---- Real users
 eq('too few visits: unknown', 'unknown', monitor_check_rum('phone', ['n' => 5])['state']);
 eq('phones loading in 4.6 s: bad', 'bad', monitor_check_rum('phone', ['n' => 400, 'lcp' => 4600, 'inp' => 150, 'cls' => 40, 'ttfb' => 600])['state']);
+has('…and says how far back it looked', monitor_check_rum('desktop', ['n' => 25, 'lcp' => 1800, 'days' => 14, 'since' => null])['detail'], '25 visits in 14 days');
+has('…or that it counts from the last fix', monitor_check_rum('phone', ['n' => 3, 'days' => 14, 'since' => monitor_ts('2026-12-22 12:05:00')])['detail'], '3 since the last speed fix (22 Dec, 12:05); 20 needed');
 eq('computers fine', 'ok', monitor_check_rum('desktop', ['n' => 400, 'lcp' => 1800, 'inp' => 90, 'cls' => 20, 'ttfb' => 400])['state']);
 eq('p75 is the nearest rank', 75, monitor_p75(range(1, 100)));
 

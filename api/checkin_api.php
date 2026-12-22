@@ -27,7 +27,9 @@ require_once __DIR__ . '/../includes/status_ladder.php';
 header('Content-Type: application/json');
 
 /* ---- CSRF (public page sets it in a session; check for state-changing POSTs) ---- */
-session_start();
+if (session_status() === PHP_SESSION_NONE) {   // includes/db.php has usually started it
+    session_start();
+}
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $token = $_POST['_csrf'] ?? '';
     if ($token === '' || empty($_SESSION['checkin_csrf']) || !hash_equals($_SESSION['checkin_csrf'], $token)) {

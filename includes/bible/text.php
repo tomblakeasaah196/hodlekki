@@ -321,6 +321,57 @@ function bible_search_scope(string $scope): array
     return [1, 66];
 }
 
+/** The KJV as one compressed text file for searching (bin/build_bible_search.php). */
+const BIBLE_KJV_SEARCH_FILE = __DIR__ . '/kjv_search.txt.gz';
+const BIBLE_KJV_SEARCH_MARK = '# KJV search text, made from kjv/MANIFEST sha256 ';
+
+/** What the KJV data files are right now; line endings aside (a Windows checkout). */
+function bible_kjv_manifest_hash(): string
+{
+    return hash('sha256', str_replace("\r", '', (string) @file_get_contents(__DIR__ . '/kjv/MANIFEST')));
+}
+
+/**
+ * Every KJV verse of these books in canonical order, as [book, chapter, verse,
+ * text]. From the search file: this host reads at most 1 MB a second from disk,
+ * and the 66 book files are 5 MB, so the first search after a quiet spell took
+ * 4 s (monitor problem #126). A missing or stale file is ignored and the book
+ * files are read instead: slower, never wrong.
+ *
+ * @return Generator<int, array{0:int, 1:int, 2:int, 3:string}>
+ */
+function bible_kjv_lines(int $from, int $to, string $file = BIBLE_KJV_SEARCH_FILE): Generator
+{
+    $fh = function_exists('gzopen') && is_file($file) ? @gzopen($file, 'rb') : false;
+    if ($fh !== false) {
+        if (rtrim((string) gzgets($fh)) === BIBLE_KJV_SEARCH_MARK . bible_kjv_manifest_hash()) {
+            while (($line = gzgets($fh)) !== false) {
+                $b = (int) $line;
+                if ($b < $from) {
+                    continue;
+                }
+                if ($b > $to) {
+                    break;
+                }
+                $p = explode("\t", rtrim($line, "\r\n"), 4);
+                yield [$b, (int) $p[1], (int) $p[2], $p[3]];
+            }
+            gzclose($fh);
+
+            return;
+        }
+        gzclose($fh);
+    }
+
+    for ($b = $from; $b <= $to; $b++) {
+        foreach (bible_kjv_book($b) as $c => $rows) {
+            foreach ($rows as $row) {
+                yield [$b, (int) $c, (int) $row[0], (string) $row[1]];
+            }
+        }
+    }
+}
+
 /**
  * Full-text search over the KJV, in canonical order. Every term must occur.
  *
@@ -344,27 +395,22 @@ function bible_kjv_search(string $query, string $scope = 'all', int $limit = 30,
     $results = [];
     $byBook  = [];
 
-    for ($b = $from; $b <= $to; $b++) {
-        foreach (bible_kjv_book($b) as $c => $rows) {
-            foreach ($rows as $row) {
-                $text = $row[1];
-                foreach ($patterns as $p) {
-                    if (!preg_match($p, $text)) {
-                        continue 2;
-                    }
-                }
-                $total++;
-                $byBook[$b] = ($byBook[$b] ?? 0) + 1;
-                if ($total > $offset && count($results) < $limit) {
-                    $results[] = [
-                        'book'    => $b,
-                        'chapter' => (int) $c,
-                        'verse'   => (int) $row[0],
-                        'ref'     => bible_format_ref($b, (int) $c, (int) $row[0]),
-                        'text'    => $text,
-                    ];
-                }
+    foreach (bible_kjv_lines($from, $to) as [$b, $c, $v, $text]) {
+        foreach ($patterns as $p) {
+            if (!preg_match($p, $text)) {
+                continue 2;
             }
+        }
+        $total++;
+        $byBook[$b] = ($byBook[$b] ?? 0) + 1;
+        if ($total > $offset && count($results) < $limit) {
+            $results[] = [
+                'book'    => $b,
+                'chapter' => $c,
+                'verse'   => $v,
+                'ref'     => bible_format_ref($b, $c, $v),
+                'text'    => $text,
+            ];
         }
     }
 

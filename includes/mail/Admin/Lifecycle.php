@@ -11,6 +11,7 @@ use HOD\Mail\MailNotices;
 use HOD\Mail\People;
 use HOD\Mail\Store;
 use HOD\Mail\Sync\MailSync;
+use HOD\Mail\Sync\Refusals;
 use HOD\Mail\Vault;
 
 /**
@@ -347,6 +348,7 @@ final class Lifecycle
         if ($fill) {
             Db::update('mail_accounts', $fill + ['updated_at' => Clock::sql()], $account['id']);
         }
+        Refusals::clear((int) $account['id']);
         Store::bump((int) $account['id']);
     }
 

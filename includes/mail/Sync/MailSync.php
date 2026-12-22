@@ -24,8 +24,8 @@ use Throwable;
  * server has it, else all flags). A first copy that runs out of time carries on at the next run. A changed
  * UIDVALIDITY means the server renumbered the folder: the ERP's copy of it is dropped and read again.
  *
- * One run at a time per mailbox (database lock "mail-sync:<id>"). A refused password marks the mailbox
- * needs_reconnect and tells its managers once; it is not tried again until someone enters the password.
+ * One run at a time per mailbox (database lock "mail-sync:<id>"). A refused password is tried again after 5 minutes;
+ * a second refusal marks the mailbox needs_reset and tells the mail admins once (Refusals).
  */
 final class MailSync
 {
@@ -48,8 +48,11 @@ final class MailSync
     {
         $result = ['status' => 'ok', 'folders' => 0, 'added' => 0, 'removed' => 0, 'updated' => 0, 'received' => 0];
         $account = Store::account($accountId);
-        if (!$account || $account['status'] !== 'active') {
+        if (!$account || !in_array($account['status'], ['active', 'needs_reset'], true)) {
             return ['status' => 'skipped'] + $result;
+        }
+        if (!Refusals::mayTry($account)) {
+            return ['status' => $account['status'] === 'active' ? 'waiting' : 'skipped'] + $result;
         }
         $lock = self::lockName($accountId);
         if (!Db::lock($lock)) {
@@ -66,6 +69,11 @@ final class MailSync
                 try {
                     $session = MailServer::make()->open($account);
                     Db::update('mail_accounts', ['capabilities' => $session->capabilities()], $accountId);
+                    Refusals::clear($accountId);
+                    if ($account['status'] === 'needs_reset') {
+                        Db::exec("UPDATE mail_accounts SET status = 'active', last_error = NULL, updated_at = ? WHERE id = ? AND status = 'needs_reset'", [Clock::sql(), $accountId]);
+                        $account['status'] = 'active';
+                    }
 
                     $foldersEvery = (int) Config::get('sync.folders_every', 30);
                     $age = Clock::ageSeconds($account['folders_synced_at']);
@@ -138,7 +146,7 @@ final class MailSync
     {
         $result = ['status' => 'ok', 'added' => 0, 'removed' => 0, 'updated' => 0, 'received' => 0];
         $account = Store::account($accountId);
-        if (!$account || $account['status'] !== 'active') {
+        if (!$account || $account['status'] !== 'active' || !Refusals::mayTry($account)) {
             return ['status' => 'skipped'] + $result;
         }
         $lock = self::lockName($accountId);
@@ -414,11 +422,15 @@ final class MailSync
     private function failed(array $account, ImapException $e): void
     {
         if ($e->reason === 'auth') {
-            $wasActive = $account['status'] === 'active';
-            Db::update('mail_accounts', ['status' => 'needs_reset', 'last_error' => mb_substr($e->getMessage(), 0, 500)], (int) $account['id']);
-            if ($wasActive) {
-                MailNotices::needsReset($account);
+            $tries = Refusals::record($account);
+            $error = ['last_error' => mb_substr($e->getMessage(), 0, 500)];
+            if ($tries === 1 || $account['status'] !== 'active') {
+                Db::update('mail_accounts', $error, (int) $account['id']);
+
+                return;
             }
+            Db::update('mail_accounts', ['status' => 'needs_reset'] + $error, (int) $account['id']);
+            MailNotices::needsReset($account);
 
             return;
         }
@@ -427,14 +439,16 @@ final class MailSync
     }
 
     /**
-     * Every mailbox that should be synced now, the least recently synced first. Only active mailboxes: a
-     * pending, suspended or leaving one is not read, and one waiting for a new password is not tried again
-     * until a mail admin resets it.
+     * Every mailbox that should be synced now, the least recently synced first. A pending, suspended or leaving
+     * one is not read; one whose password was refused is tried again only when Refusals says so.
      *
      * @return list<array>
      */
     public static function due(): array
     {
-        return Store::accounts("status = 'active' ORDER BY last_synced_at IS NULL DESC, last_synced_at");
+        return array_values(array_filter(
+            Store::accounts("status IN ('active', 'needs_reset') ORDER BY last_synced_at IS NULL DESC, last_synced_at"),
+            Refusals::mayTry(...),
+        ));
     }
 }

@@ -42,6 +42,10 @@ one, so their text is shown exactly as received and never trusted.
 measured in their own browsers. Green means good; amber needs work; red is
 poor. The table shows which pages are slowest.
 
+The two speed lights on **Health** count only visits since the last speed fix
+went live, over 7 days (14 in a quiet week). They say **Waiting** until there
+are 20 visits.
+
 ## Uptime
 
 **Uptime** shows whether hodlekki.org and connect.hodlekki.org answered when
