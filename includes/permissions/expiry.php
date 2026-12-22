@@ -307,6 +307,55 @@ function perm_join(array $items): string
 }
 
 /**
+ * Live roster rows with their effective end: the row's own end date, else its
+ * ministry year's (seat types matched in PHP: the two tables do not share a
+ * collation). Rows with no end are left out.
+ */
+function perm_seats_with_end(PDO $pdo): array
+{
+    if (!perm_roster_has_years($pdo)) {
+        return [];
+    }
+    $rows = [];
+    $stmt = $pdo->query("SELECT ud.id, ud.user_id, ud.department_id, ud.role_in_dept, ud.end_date AS own_end, ud.reminded_at,
+                                y.end_date AS year_end
+                           FROM user_departments ud LEFT JOIN ministry_years y ON y.id = ud.ministry_year_id
+                          WHERE ud.is_active = 1 AND COALESCE(ud.roster_status, 'Active') = 'Active'");
+    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        $key = perm_seat_key_for($pdo, (string) $r['role_in_dept']);
+        $own = $r['own_end'] ? substr((string) $r['own_end'], 0, 10) : null;
+        $ends = $own ?? ($r['year_end'] ? substr((string) $r['year_end'], 0, 10) : null);
+        if ($key !== null && $ends !== null) {
+            $rows[] = ['id' => (int) $r['id'], 'user_id' => (int) $r['user_id'], 'department_id' => (int) $r['department_id'],
+                'seat_key' => $key, 'own_end' => $own, 'ends_on' => $ends, 'reminded' => $r['reminded_at'] !== null];
+        }
+    }
+    return $rows;
+}
+
+/**
+ * The roster rows ending within PERM_REMIND_DAYS that this person looks after:
+ * what Renew seats lists when its link names no rows.
+ */
+function perm_seats_to_renew(PDO $pdo, int $uid, ?string $today = null): array
+{
+    $today ??= perm_today();
+    $limit = perm_add_days($today, PERM_REMIND_DAYS);
+    $pastors = [];
+    $ids = [];
+    foreach (perm_seats_with_end($pdo) as $r) {
+        if ($r['user_id'] === $uid || $r['ends_on'] < $today || $r['ends_on'] > $limit) {
+            continue;
+        }
+        $pastors[$r['department_id']] ??= perm_department_pastors($pdo, $r['department_id'], $today);
+        if (in_array($uid, $pastors[$r['department_id']], true)) {
+            $ids[] = $r['id'];
+        }
+    }
+    return $ids;
+}
+
+/**
  * The daily run. Returns counts: seat_reminders, role_reminders, summaries,
  * seats_closed, seats_lapsed, roles_ended, messages.
  */
@@ -332,24 +381,7 @@ function perm_daily_run(PDO $pdo, ?string $today = null, bool $dryRun = false): 
         $report['messages'] += $dryRun ? count($ids) : perm_notify($pdo, $ids, $title, $message, $link);
     };
 
-    // Live roster rows with their effective end (seat types matched in PHP:
-    // the two tables do not share a collation).
-    $rows = [];
-    if (perm_roster_has_years($pdo)) {
-        $stmt = $pdo->query("SELECT ud.id, ud.user_id, ud.department_id, ud.role_in_dept, ud.end_date AS own_end, ud.reminded_at,
-                                    y.end_date AS year_end
-                               FROM user_departments ud LEFT JOIN ministry_years y ON y.id = ud.ministry_year_id
-                              WHERE ud.is_active = 1 AND COALESCE(ud.roster_status, 'Active') = 'Active'");
-        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
-            $key = perm_seat_key_for($pdo, (string) $r['role_in_dept']);
-            $own = $r['own_end'] ? substr((string) $r['own_end'], 0, 10) : null;
-            $ends = $own ?? ($r['year_end'] ? substr((string) $r['year_end'], 0, 10) : null);
-            if ($key !== null && $ends !== null) {
-                $rows[] = ['id' => (int) $r['id'], 'user_id' => (int) $r['user_id'], 'department_id' => (int) $r['department_id'],
-                    'seat_key' => $key, 'own_end' => $own, 'ends_on' => $ends, 'reminded' => $r['reminded_at'] !== null];
-            }
-        }
-    }
+    $rows = perm_seats_with_end($pdo);
 
     // 1. Seats ending within 14 days: the holder, and their pastor.
     $holders = [];
@@ -379,7 +411,9 @@ function perm_daily_run(PDO $pdo, ?string $today = null, bool $dryRun = false): 
         $ids = array_values(array_unique($ids));
         $tell([$uid], 'Seats ending soon', count($ids) . (count($ids) === 1 ? ' seat you look after ends' : ' seats you look after end')
             . ' within ' . PERM_REMIND_DAYS . ' days. Renew the ones that continue.',
-            '/modules/departments/renew?ids=' . implode(',', array_slice($ids, 0, 200)));
+            // No list of rows in the link: link_url holds 255 characters, and on 17 Dec 2026 a pastor with
+            // many seats was never told because of it. The page finds the seats (perm_seats_to_renew).
+            '/modules/departments/renew');
     }
     $report['seat_reminders'] = count($remind);
     if (!$dryRun && $remind !== []) {

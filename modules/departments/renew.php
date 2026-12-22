@@ -2,8 +2,10 @@
 // /modules/departments/renew.php
 /**
  * Renew seats (permissions design §5.7, lead decision 4). The "Seats ending
- * soon" message a pastor receives 14 days before seats end links here with
- * the roster rows (?ids=…). Each seat that continues is ticked and renewed in
+ * soon" message a pastor receives 14 days before seats end links here; the
+ * page lists the seats they look after that end within those 14 days. (A
+ * message sent before 22 Dec 2026 names its roster rows: ?ids=…, and the form
+ * posts them back.) Each seat that continues is ticked and renewed in
  * one click: its end moves to the next ministry year's end, or 12 months on
  * (perm_seat_renew). Only seats ranked below the person's own standing can be
  * renewed (lead decision 6). A plain POST form: strict mode, no script.
@@ -14,8 +16,11 @@ require_once __DIR__ . '/../../includes/permissions/expiry.php';
 require_can('departments', 'view');
 
 $ctx = perm_current();
-$ids = array_slice(array_values(array_unique(array_filter(array_map('intval',
-    explode(',', (string) ($_POST['ids'] ?? $_GET['ids'] ?? '')))))), 0, 200);
+$given = $_POST['ids'] ?? $_GET['ids'] ?? null;
+$ids = $given === null
+    ? perm_seats_to_renew($pdo, (int) ($ctx['user_id'] ?? 0))
+    : array_values(array_unique(array_filter(array_map('intval', explode(',', is_string($given) ? $given : '')))));
+$ids = array_slice($ids, 0, 200);
 
 $renewed = 0;
 $problems = [];

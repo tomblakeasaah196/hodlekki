@@ -149,7 +149,8 @@ seat, and ends with it.
 
 Every seat runs until its ministry year ends, unless an earlier end date is set.
 Fourteen days before, the holder and their pastor are told. The pastor's message
-opens **Renew seats**: tick the seats that continue and press **Renew seats** — each
+opens **Renew seats**, which lists the seats they look after that end within those
+fourteen days: tick the seats that continue and press **Renew seats** — each
 runs to the end of the next ministry year (or twelve months on if that year is not
 set up yet), and the holder is told. The Resident Pastor and Super Admins get one
 summary 14 and 3 days before the year ends, linking to the rollover. A seat that is

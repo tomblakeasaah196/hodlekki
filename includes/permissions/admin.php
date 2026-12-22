@@ -729,14 +729,16 @@ function perm_notify(PDO $pdo, array $userIds, string $title, string $message, s
         return 0;
     }
     $stmt = $pdo->prepare('INSERT INTO system_notifications (user_id, title, message, link_url) VALUES (?, ?, ?, ?)');
+    $told = 0;
     foreach ($ids as $id) {
         try {
             $stmt->execute([$id, $title, $message, $link]);
+            $told++;
         } catch (Throwable $e) {
             error_log('permissions: notification failed: ' . $e->getMessage());
         }
     }
-    return count($ids);
+    return $told;
 }
 
 /** Every role row a person has (frozen, future and ended included), for People. */
