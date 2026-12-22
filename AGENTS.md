@@ -711,6 +711,7 @@ signed-in member. Member and setup guide: `modules/bible/how_to_use.md`.
 | `api/bible_export.php` | PDF of notes / journal / highlights (dompdf). |
 | `modules/bible/index.php` | The reader. JS in `assets/js/bible/*.js` (classic scripts on `window.HODBible`), CSS in `assets/css/bible.css`. |
 | `bin/build_bible_kjv.php` | Regenerates `includes/bible/kjv/` from the public-domain OSIS file. |
+| `bin/build_bible_search.php` | Regenerates `includes/bible/kjv_search.txt.gz` from `includes/bible/kjv/`; run it after the line above. |
 | `db/migrations/20261114090000_bible_core.sql` | All `bible_*` tables. |
 
 **Rules that are not negotiable**
@@ -777,6 +778,7 @@ signed-in member. Member and setup guide: `modules/bible/how_to_use.md`.
 ```bash
 curl -L -o /tmp/eng-kjv.osis.xml https://raw.githubusercontent.com/seven1m/open-bibles/master/eng-kjv.osis.xml
 php bin/build_bible_kjv.php /tmp/eng-kjv.osis.xml
+php bin/build_bible_search.php
 php tests/bible/run.php
 ```
 

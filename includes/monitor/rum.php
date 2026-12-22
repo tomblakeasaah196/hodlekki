@@ -17,6 +17,10 @@
 require_once __DIR__ . '/store.php';
 
 const MONITOR_RUM_METRICS = ['lcp', 'inp', 'cls', 'ttfb', 'fcp'];
+/** Fewer visits than this are not judged. */
+const MONITOR_RUM_ENOUGH  = 20;
+/** The last fix that changed how fast pages are: change the name to judge visits afresh. */
+const MONITOR_RUM_FIX     = '2026-12-22 kept awake';
 const MONITOR_RUM_MAX     = ['lcp' => 120000, 'inp' => 60000, 'cls' => 100000, 'ttfb' => 120000, 'fcp' => 120000];
 
 /** A browser's report as a row for monitor_rum, or null when it is not usable. */
@@ -123,12 +127,12 @@ function monitor_vital_rating_of(string $metric, int $value): string
     return $value <= $limits[0] ? 'good' : ($value > $limits[1] ? 'poor' : 'ni');
 }
 
-/** Per device over $days: visits measured, p75 of each metric, the slowest page by LCP. */
-function monitor_rum_compute_summary(PDO $db, int $days = 7, ?int $now = null): array
+/** Per device over $days (never before $since): visits measured, p75 of each metric, the slowest page by LCP. */
+function monitor_rum_compute_summary(PDO $db, int $days = 7, ?int $now = null, ?int $since = null): array
 {
     $now = $now ?? monitor_time();
     $stmt = $db->prepare('SELECT page, device, lcp, inp, cls, ttfb FROM monitor_rum WHERE at >= ?');
-    $stmt->execute([monitor_fmt($now - $days * 86400)]);
+    $stmt->execute([monitor_fmt(max($now - $days * 86400, $since ?? 0))]);
     $by = [];
     $pages = [];
     foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
@@ -178,6 +182,50 @@ function monitor_rum_summary(PDO $db, int $days = 7): array
     }
 
     return monitor_rum_compute_summary($db, $days);
+}
+
+/**
+ * What the two Real-user speed lights judge (the owner's choices, 22 Dec 2026):
+ *   - only visits since the last speed fix went live (monitor_state 'rum_since'):
+ *     visits from before it say nothing about the site now. The Speed screen
+ *     still shows them;
+ *   - 7 days, or 14 when a quiet week has fewer than 20 visits.
+ *
+ * @return array{phone: array, desktop: array} as monitor_rum_compute_summary(), plus
+ *         days (7 or 14) and since (when it cuts that period short, else null)
+ */
+function monitor_rum_recent(PDO $db, ?int $now = null): array
+{
+    $now = $now ?? monitor_time();
+    $since = (int) monitor_state_get($db, 'rum_since', '0');
+    $week = monitor_rum_compute_summary($db, 7, $now, $since);
+    $fortnight = null;
+    $out = [];
+    foreach (['phone', 'desktop'] as $device) {
+        $agg = $week[$device] ?? ['n' => 0];
+        $days = 7;
+        if ($agg['n'] < MONITOR_RUM_ENOUGH) {
+            $fortnight ??= monitor_rum_compute_summary($db, 14, $now, $since);
+            $agg = $fortnight[$device] ?? ['n' => 0];
+            $days = 14;
+        }
+        $out[$device] = $agg + ['days' => $days, 'since' => $since > $now - $days * 86400 ? $since : null];
+    }
+
+    return $out;
+}
+
+/**
+ * Judge real-user speed from now on: once per named fix, by the first cron run
+ * that has the fix on the server. Later runs change nothing.
+ */
+function monitor_rum_restart(PDO $db, string $fix, int $now): void
+{
+    if (monitor_state_get($db, 'rum_since_fix') === $fix) {
+        return;
+    }
+    monitor_state_set($db, 'rum_since', (string) $now);
+    monitor_state_set($db, 'rum_since_fix', $fix);
 }
 
 /** Per page for one device over $days, from the daily rows: the Speed screen's table. */

@@ -122,6 +122,32 @@ eq('the daily roll-up keeps the 75th percentile and the ratings', [20, 2900, 13,
 $summary = monitor_rum_summary($db);
 eq('the 7-day summary per device', 20, $summary['phone']['n'] ?? null);
 
+// What the two speed lights judge: visits since the last fix, 14 days in a quiet week.
+$rumDb = monitor_test_db();
+$visits = function (int $n, string $device, int $at, int $lcp) use ($rumDb): void {
+    for ($i = 0; $i < $n; $i++) {
+        monitor_rum_store($rumDb, [monitor_rum_row(['lcp' => $lcp], '/index.php', $device, $at)]);
+    }
+};
+$visits(20, 'phone', $now - 86400, 1000);
+$visits(30, 'phone', $now - 10 * 86400, 9000);
+$visits(12, 'desktop', $now - 86400, 1000);
+$visits(9, 'desktop', $now - 10 * 86400, 1000);
+$recent = monitor_rum_recent($rumDb, $now);
+eq('enough visits this week: 7 days', [20, 1000, 7, null], [$recent['phone']['n'], $recent['phone']['lcp'], $recent['phone']['days'], $recent['phone']['since']]);
+eq('a quiet week: 14 days', [21, 14], [$recent['desktop']['n'], $recent['desktop']['days']]);
+monitor_rum_restart($rumDb, 'a fix', $now - 3600);
+$recent = monitor_rum_recent($rumDb, $now);
+eq('a fix went live: earlier visits no longer count', [0, 0, $now - 3600], [$recent['phone']['n'], $recent['desktop']['n'], $recent['phone']['since']]);
+$visits(22, 'phone', $now - 60, 1500);
+monitor_rum_restart($rumDb, 'a fix', $now);
+eq('the next cron run does not start over', [22, 1500], array_values(array_intersect_key(monitor_rum_recent($rumDb, $now)['phone'], ['n' => 1, 'lcp' => 1])));
+eq('the Speed screen still has the older visits', 42, monitor_rum_compute_summary($rumDb, 7, $now)['phone']['n']);
+eq('three weeks later the plain 7 days are back', null, monitor_rum_recent($rumDb, $now + 21 * 86400)['phone']['since']);
+ok('a robot that says so is not a visit', monitor_intake_is_robot('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/131.0.0.0 Safari/537.36')
+    && monitor_intake_is_robot('Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)'));
+ok('a phone is', !monitor_intake_is_robot('Mozilla/5.0 (Linux; Android 14; SM-A155F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'));
+
 // ---- CSP reports, both formats
 $legacy = json_encode(['csp-report' => [
     'document-uri' => 'https://hodlekki.org/modules/finance/index.php?id=4', 'effective-directive' => 'script-src-elem',

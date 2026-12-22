@@ -1455,6 +1455,11 @@
         flex-shrink: 0;
     }
     .ui-list > li:has(> .ui-list__item) { flex-shrink: 0; }
+    /* A list that can hold hundreds of rows: those off screen are not laid out. */
+    .ui-list__item--lazy {
+        content-visibility: auto;
+        contain-intrinsic-size: auto 76px;
+    }
     .ui-list > :first-child.ui-list__item,
     .ui-list > li:first-child > .ui-list__item,
     .ui-list > li:first-child.ui-list__item { border-top: 0; }

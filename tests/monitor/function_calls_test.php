@@ -8,7 +8,7 @@
 
 $files = array_merge(
     glob(__DIR__ . '/../../includes/monitor/*.php') ?: [],
-    [__DIR__ . '/../../api/monitor_api.php', __DIR__ . '/../../api/monitor_intake.php', __DIR__ . '/../../api/monitor_probe.php',
+    [__DIR__ . '/../../api/monitor_api.php', __DIR__ . '/../../api/monitor_intake.php', __DIR__ . '/../../api/monitor_probe.php', __DIR__ . '/../../api/monitor_warm.php',
      __DIR__ . '/../../cron/monitor.php', __DIR__ . '/../../bin/monitor.php', __DIR__ . '/../../monitor_confirm.php']
 );
 
@@ -28,7 +28,7 @@ foreach ($repo as $f) {
 }
 $defined = array_flip($defined);
 // Optional, guarded by function_exists() at the call: provided by other modules or SAPIs.
-foreach (['can', 'csrf_require', 'fastcgi_finish_request', 'litespeed_finish_request', 'opcache_get_status'] as $optional) {
+foreach (['can', 'csrf_require', 'fastcgi_finish_request', 'litespeed_finish_request', 'opcache_get_status', 'opcache_compile_file', 'opcache_is_script_cached'] as $optional) {
     $defined[$optional] = true;
 }
 

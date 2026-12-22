@@ -91,6 +91,15 @@ final class ImapClient
         }
     }
 
+    /**
+     * A NO to a sign-in that says nothing about the password: the server cannot check it now (RFC 5530 codes, and
+     * Dovecot's words while its password service restarts).
+     */
+    private static function notNow(string $serverText): bool
+    {
+        return (bool) preg_match('/\[(?:UNAVAILABLE|INUSE|LIMIT|SERVERBUG)\]|temporar|try again later|internal error/i', $serverText);
+    }
+
     public function login(string $username, string $password): void
     {
         if ($this->authenticated) {
@@ -105,7 +114,7 @@ final class ImapClient
             }
         } catch (ImapException $e) {
             if ($e->reason === 'command') {
-                throw ImapException::auth($e->serverText);
+                throw self::notNow((string) $e->serverText) ? ImapException::busy($this->host) : ImapException::auth($e->serverText);
             }
             throw $e;
         }

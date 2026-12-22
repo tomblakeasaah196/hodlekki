@@ -22,6 +22,7 @@ require_once __DIR__ . '/probe.php';
 require_once __DIR__ . '/brief.php';
 require_once __DIR__ . '/alerts.php';
 require_once __DIR__ . '/wall.php';
+require_once __DIR__ . '/warm.php';
 
 if (!function_exists('monitor_user_can')) {
     function monitor_user_can(PDO $pdo, string $ability, ?int $userId = null): bool

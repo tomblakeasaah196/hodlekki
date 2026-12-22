@@ -13,7 +13,9 @@
 require_once '../includes/db.php';
 header('Content-Type: application/json');
 
-session_start();
+if (session_status() === PHP_SESSION_NONE) {   // includes/db.php has usually started it
+    session_start();
+}
 if (!isset($_SESSION['user_id'])) {
     echo json_encode(['status'=>'error','message'=>'Unauthorized.']);
     exit;

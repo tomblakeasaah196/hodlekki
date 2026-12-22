@@ -231,6 +231,20 @@ same('the device keeps ONE row in the Security Centre, moved to the new session'
     [[security_current_session_hash()]], $pdo->query("SELECT session_hash FROM user_sessions WHERE user_id = 7")->fetchAll(PDO::FETCH_NUM));
 same('the token follows the session', security_current_session_hash(), at_token($pdo, $cookie)['session_hash']);
 
+// A page left open keeps a valid page token over that renewal (monitor problems #89, #116, #123).
+$pageToken = $_SESSION['_csrf'] ?? '';
+ok('a resumed session has a page token', is_string($pageToken) && preg_match('/^[0-9a-f]{64}$/', $pageToken) === 1);
+at_new_session();
+auth_remember_resume($pdo, $cookie);
+same('the next renewal keeps the same page token', $pageToken, $_SESSION['_csrf'] ?? null);
+ok('it gives away neither the device secret nor its stored hash',
+    $pageToken !== substr($cookie, 19) && $pageToken !== hash('sha256', substr($cookie, 19)));
+$other = at_db();
+at_sign_in($other);
+ok('another device, another page token', ($_SESSION['_csrf'] ?? '') !== '' && $_SESSION['_csrf'] !== $pageToken);
+at_new_session();
+auth_remember_resume($pdo, $cookie);
+
 $pdo->exec("UPDATE users SET must_change_password = 1 WHERE id = 7");
 at_new_session();
 auth_remember_resume($pdo, $cookie);

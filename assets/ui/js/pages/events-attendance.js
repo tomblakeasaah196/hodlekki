@@ -16,6 +16,7 @@
     var SPIRITUAL = ['Visitor', '1st_Timer', '2nd_Timer', '3rd_Timer', 'Member', 'Worker', 'Pastor', 'Non_Member'];
     var ATTENDANCE = ['New', 'Active', 'Inconsistent', 'Unknown', 'Relocated', 'Attends_Another_Church'];
     var MARITAL = ['Single', 'Married', 'Separated', 'Divorced'];
+    var POP_MAX = 30;   // matches drawn under the search field; the heading counts them all
 
     var select = $('#att-event');
     var search = $('#att-search');
@@ -197,7 +198,7 @@
               '<button type="button" class="ui-btn ui-btn--danger-ghost ui-btn--sm" data-action="att.clock-out" data-uid="' + Number(u.id) + '">Clock out</button>'
             : '<button type="button" class="ui-btn ui-btn--brand ui-btn--sm" data-action="att.clock-in" data-uid="' + Number(u.id) + '">Clock in</button>' +
               '<button type="button" class="ui-btn ui-btn--secondary ui-btn--sm" data-action="att.verify" data-uid="' + Number(u.id) + '">Verify</button>';
-        return '<li class="ui-list__item flex-wrap" data-roster="' + esc(hay) + '"><span class="ui-list__main"><span class="ui-list__title">' + esc(nm) + '</span>' +
+        return '<li class="ui-list__item ui-list__item--lazy flex-wrap" data-roster="' + esc(hay) + '"><span class="ui-list__main"><span class="ui-list__title">' + esc(nm) + '</span>' +
             '<span class="ui-list__meta">' + esc(meta) + '</span></span><span class="ui-list__end flex flex-wrap items-center justify-end gap-1">' + actions + '</span></li>';
     }
 
@@ -215,7 +216,10 @@
 
     function filterRoster() {
         var q = (search.value || '').trim().toLowerCase();
-        $$('[data-roster]').forEach(function (li) { li.hidden = !!q && li.getAttribute('data-roster').indexOf(q) === -1; });
+        $$('[data-roster]').forEach(function (li) {
+            var hide = !!q && li.getAttribute('data-roster').indexOf(q) === -1;
+            if (li.hidden !== hide) li.hidden = hide;
+        });
     }
 
     function loadRoster() {
@@ -345,7 +349,8 @@
                     '<button type="button" class="ui-btn ui-btn--primary ui-btn--sm mt-3" data-action="att.add">' + HOD.icon('user-round-plus') + '<span>Add them</span></button></div>';
             } else {
                 html = '<p class="border-b border-line bg-surface-sunken px-4 py-2 text-xs font-semibold uppercase tracking-wide text-ink-subtle">' +
-                    num(matches.length) + ' pending match' + (matches.length === 1 ? '' : 'es') + '</p><ul class="ui-list">' + matches.map(popRow).join('') + '</ul>';
+                    num(matches.length) + ' pending match' + (matches.length === 1 ? '' : 'es') + '</p><ul class="ui-list">' + matches.slice(0, POP_MAX).map(popRow).join('') + '</ul>' +
+                    (matches.length > POP_MAX ? '<p class="ui-meta border-t border-line px-4 py-3">First ' + POP_MAX + ' shown. Keep typing.</p>' : '');
             }
         }
         pop.innerHTML = html;
@@ -370,10 +375,14 @@
     // down inside it, until its click has run (with a timeout as a backstop).
     var touching = false, touchTimer = null;
 
-    search.addEventListener('input', function () {
-        filterRoster();
-        if (att.popOpen || search.value.trim() !== '') { if (att.popOpen) renderPop(); else openPop(); }
-    });
+    // The typed letter shows first, the matches after a short pause, and the
+    // long lists behind them after a longer one, so a roster of hundreds never
+    // holds up the keyboard.
+    search.addEventListener('input', HOD.debounce(function () {
+        if (att.popOpen) renderPop();
+        else if (search.value.trim() !== '' && document.activeElement === search) openPop();
+    }, 100));
+    search.addEventListener('input', HOD.debounce(filterRoster, 350));
     search.addEventListener('focus', function () {
         clearTimeout(kpiTimer);
         kpiMode(true);

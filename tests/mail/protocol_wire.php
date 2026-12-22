@@ -131,6 +131,20 @@ check('and the message never holds the password', $e && !str_contains($e->getMes
 $client->close();
 finish($srv, 'IMAP login');
 
+section('IMAP login while the server cannot check passwords');
+foreach (['[UNAVAILABLE] Temporary authentication failure.', '[INUSE] Too many sessions.'] as $words) {
+    $srv = serve('scripted_imap_server.php', [
+        'greeting' => '* OK [CAPABILITY IMAP4rev1 AUTH=LOGIN] ready',
+        'steps' => [['expect' => '^LOGIN ', 'reply' => ['TAG NO ' . $words]]],
+    ]);
+    $client = new ImapClient('127.0.0.1', $srv[0], 'none', 5, false);
+    $client->connect();
+    $e = throws(fn () => $client->login('me@lpc.cm', 'good-one'));
+    check("\"{$words}\" is a blip, not a wrong password", $e instanceof ImapException && $e->reason === 'timeout');
+    $client->close();
+    finish($srv, 'IMAP login, not now');
+}
+
 check('an unreachable server throws', throws(function () {
     (new ImapClient('127.0.0.1', 1, 'none', 2, false))->connect();
 }) instanceof ImapException);

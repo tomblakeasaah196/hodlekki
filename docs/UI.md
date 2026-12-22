@@ -179,7 +179,7 @@ echo them. Every helper escapes what it prints and drops `on*` attributes.
 | Check / radio / switch | `<label class="ui-check"><input type="checkbox">…</label>`, `input.ui-switch` | — | `.ui-check__hint` for a second line. |
 | Form layout | `.ui-form`, `.ui-form-grid` (`--3`), `.ui-span-full`, `.ui-fieldset`/`.ui-legend`, `.ui-form-actions` | `ui_csrf_field()` | Add `data-ui-validate` (+ `novalidate`) to a form for blur-first validation. |
 | Table | `.ui-table-wrap` › `table.ui-table` (`--stack`, `--compact`); cells `.is-num`, `.is-actions`, `.is-head`; `.ui-table__primary/__secondary` | — | `--stack` turns rows into cards under 640 px; give cells `data-label`. |
-| List rows | `.ui-list` › `.ui-list__item` › `__icon`, `__main` (`__title`, `__meta`), `__end` | — | The mobile workhorse. |
+| List rows | `.ui-list` › `.ui-list__item` › `__icon`, `__main` (`__title`, `__meta`), `__end` | `--lazy` | The mobile workhorse. `--lazy` on rows of a list that can hold hundreds: those off screen are not laid out. |
 | Description list | `dl.ui-dl` | — | Label / value pairs on detail pages. |
 | Badge | `.ui-badge --primary/--success/--warning/--danger/--info/--brand`, `--dot`, `--round` | `ui_badge('Present', 'success', ['dot' => true])` | Status words, not sentences. Counts: `.ui-count`. |
 | Avatar | `.ui-avatar --xs/--sm/--lg/--xl`, `--square` | `ui_avatar($name, $photo, 'sm')` | Initials on a colour that is always that person's. |

@@ -153,7 +153,8 @@
     });
 
     // ---- Real-user speed (Core Web Vitals) ------------------------------------
-    if (!(Math.random() < RUM_RATE) || !window.PerformanceObserver || !window.performance) {
+    // navigator.webdriver: a program drives this browser, so nobody is waiting.
+    if (!(Math.random() < RUM_RATE) || navigator.webdriver || !window.PerformanceObserver || !window.performance) {
         window.addEventListener('pagehide', flushErrors);
         return;
     }

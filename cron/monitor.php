@@ -16,6 +16,7 @@
  *      and the morning summary
  *   5. at 03:00: clearing out old records
  *   6. the live wall's snapshot
+ *   7. keeping the site awake: its code in memory, the web PHP running (warm.php)
  *
  * The monitor's own heartbeat is written by the capture (every cron/*.php gets
  * one); if this job stops, ordinary page requests notice (the watchdog).
@@ -87,6 +88,13 @@ try {
     $done['log'] = $scan['recorded'] . '/' . $scan['entries'];
 } catch (Throwable $e) {
     hod_monitor_report($e, ['step' => 'log scan']);
+}
+
+// 2b. The speed lights judge visits from the last speed fix on (rum.php).
+try {
+    monitor_rum_restart($pdo, MONITOR_RUM_FIX, $now);
+} catch (Throwable $e) {
+    hod_monitor_report($e, ['step' => 'speed: start']);
 }
 
 // 3. Health checks: every 5 minutes; the slow facts hourly.
@@ -167,6 +175,17 @@ try {
     monitor_intake_rate_cleanup();
 } catch (Throwable $e) {
     hod_monitor_report($e, ['step' => 'wall']);
+}
+
+// 7. Keeping the site awake: last, so a slow answer holds nothing else up.
+try {
+    require_once __DIR__ . '/../includes/site_url.php';
+    $warm = monitor_warm_run($pdo, str_replace('\\', '/', dirname(__DIR__)), $now, site_url('/api/monitor_warm.php'));
+    if ($warm !== null) {
+        $done['awake'] = $warm;
+    }
+} catch (Throwable $e) {
+    hod_monitor_report($e, ['step' => 'keeping awake']);
 }
 
 $parts = [];

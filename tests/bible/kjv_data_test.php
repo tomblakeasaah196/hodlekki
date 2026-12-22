@@ -99,3 +99,28 @@ foreach (se_kjv_bundle() as $ref => $text) {
     }
 }
 eq('every bundled verse is word-for-word the same', [], $mismatch);
+
+section('search file');
+// Monitor problem #126: a search reads one packed file, not the 66 book files.
+$fh = gzopen(BIBLE_KJV_SEARCH_FILE, 'rb');
+eq('it names the data it was made from (else: php bin/build_bible_search.php)', BIBLE_KJV_SEARCH_MARK . bible_kjv_manifest_hash(), rtrim((string) gzgets($fh)));
+gzclose($fh);
+$packed = hash_init('sha256');
+$books = hash_init('sha256');
+$lines = 0;
+foreach (bible_kjv_lines(1, 66) as $row) {
+    hash_update($packed, implode("\t", $row) . "\n");
+    $lines++;
+}
+foreach (bible_kjv_lines(1, 66, __DIR__ . '/no-such-file') as $row) {
+    hash_update($books, implode("\t", $row) . "\n");
+}
+eq('every verse is in it', 31102, $lines);
+eq('word for word what the book files say', hash_final($books), hash_final($packed));
+$stale = tempnam(sys_get_temp_dir(), 'kjv');
+file_put_contents($stale, gzencode(BIBLE_KJV_SEARCH_MARK . str_repeat('0', 64) . "\n1\t1\t1\tNot the Bible.\n"));
+$first = bible_kjv_lines(1, 1, $stale)->current();
+unlink($stale);
+eq('a stale file is ignored: the book files answer', 'In the beginning God created the heaven and the earth.', $first[3]);
+$found = bible_kjv_search('love God', 'nt', 2, 1);
+eq('a search in the New Testament, second page', true, $found['total'] > 3 && count($found['results']) === 2 && $found['results'][0]['book'] >= 40 && array_sum($found['by_book']) === $found['total']);

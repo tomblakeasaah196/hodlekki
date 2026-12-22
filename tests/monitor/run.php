@@ -24,6 +24,7 @@ $files = [
     'logscan_test.php',
     'checks_test.php',
     'intake_test.php',
+    'warm_test.php',
     'probe_test.php',
     'alerts_test.php',
     'brief_test.php',

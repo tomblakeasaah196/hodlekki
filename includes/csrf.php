@@ -51,10 +51,12 @@ const CSRF_EXEMPT_PREFIXES = [
     '/api/push_api.php',
     '/webhook/',
     // The error and health monitor: an emailed confirmation form (its own
-    // secret link), browser beacons, and an HMAC-signed outside probe.
+    // secret link), browser beacons, an HMAC-signed outside probe, and the
+    // cron's own signed request that keeps the site awake.
     '/monitor_confirm',            // a prefix: the old /monitor_confirm.php too
     '/api/monitor_intake.php',
     '/api/monitor_probe.php',
+    '/api/monitor_warm.php',
     // RFC 8058 one-click unsubscribe: mail providers POST it with no cookies
     // or token; the unguessable per-email ref in the URL is its credential.
     // The page's own buttons still check the token themselves.
