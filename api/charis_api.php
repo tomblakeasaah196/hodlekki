@@ -1447,7 +1447,7 @@ try {
             $plan = strip_tags($_POST['supply_plan'] ?? '');
             $log_status = strip_tags($_POST['status'] ?? 'Planning');
             $spent = filter_var($_POST['amount_spent'] ?? 0, FILTER_VALIDATE_FLOAT);
-            $log_status = filter_var($_POST['status'] ?? 'Planning', FILTER_SANITIZE_STRING);
+            $budget = filter_var($_POST['budget_requested'] ?? 0, FILTER_VALIDATE_FLOAT);
 
             if (!$event_id) exit(json_encode(['status' => 'error', 'message' => 'Invalid Event.']));
 
