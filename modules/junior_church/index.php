@@ -11,9 +11,9 @@
  *
  * Access: Roles & permissions, module "junior_church". View opens the page;
  * Create logs a class and uploads curriculum; Edit registers or changes a
- * child, edits a class, clocks children in and out, enters the count of
- * visiting children and sends a new guardian to Embrace; Delete removes
- * curriculum. The API checks each again.
+ * child, marks one as left or brings them back, edits a class, clocks
+ * children in and out, enters the count of visiting children and sends a new
+ * guardian to Embrace; Delete removes curriculum. The API checks each again.
  * Shared logic: includes/junior_church.php.
  */
 $ui = [
@@ -50,6 +50,7 @@ if ($canEdit) {
         'description' => 'Children, Sunday classes and the curriculum.',
         'info' => 'Each child is linked to one or two guardians from the member list, so a teacher can call or WhatsApp a parent from the card. '
             . 'A guardian who is not a member yet is sent to Embrace from the child form. A red alert marks medical notes. '
+            . 'Mark a child as left when they move away or join main church: they come off new attendance sheets, and their past attendance stays. '
             . 'Each class has an attendance sheet: clock a child in when they arrive; Clock out only undoes a mistake. '
             . 'The figures join main church in the church total for that day, so log the class on the right date. '
             . 'The team is reminded at 9am every Sunday, and at noon if attendance is not taken.',
@@ -66,6 +67,10 @@ if ($canEdit) {
                 <?= ui_icon('search') ?>
                 <label class="sr-only" for="jc-search">Find a child</label>
                 <input class="ui-input" type="search" id="jc-search" placeholder="Child or guardian" data-action-input="jc.filter" autocomplete="off">
+            </div>
+            <div class="ui-segmented" role="group" aria-label="Which children" data-jc-left-view hidden>
+                <button type="button" class="ui-segmented__item" data-action="jc.view" data-view="here" aria-pressed="true">Attending <span class="ui-num" data-jc-count="here"></span></button>
+                <button type="button" class="ui-segmented__item" data-action="jc.view" data-view="left" aria-pressed="false">Left <span class="ui-num" data-jc-count="left"></span></button>
             </div>
         </div>
         <div class="ui-grid ui-grid--3" data-jc-children></div>

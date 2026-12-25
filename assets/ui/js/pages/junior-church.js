@@ -1,7 +1,7 @@
 // /assets/ui/js/pages/junior-church.js
 // Junior Church (modules/junior_church/index.php): the children (with
-// medical alerts and a quick call or WhatsApp to a guardian, and a guardian
-// who is not a member yet sent to Embrace), the classes (logged and edited,
+// medical alerts and a quick call or WhatsApp to a guardian, those who have
+// left kept apart, and a guardian who is not a member yet sent to Embrace), the classes (logged and edited,
 // with the memory verse, passage, helpers and a note for parents) and their
 // attendance sheet (laid out like Events -> Attendance: Clock in, and Clock
 // out to undo a mistake, and a count of visiting children), the curriculum vault, and the presenting view for a
@@ -17,7 +17,8 @@
     if (!boot) return;
     var API = boot.api;
 
-    var data = { children: [], teachers: [], parents: [], services: [], curriculums: [], detailsReady: false, today: '' };
+    var data = { children: [], teachers: [], parents: [], services: [], curriculums: [], detailsReady: false, leftReady: false, today: '' };
+    var view = 'here';   // the children attending, or those who have 'left'
     var att = { id: null, rows: [], label: '', visitors: null, saving: null };
     var photo = '';      // a newly cropped photo (data URL) for the child dialog
     var cropper = null;
@@ -145,17 +146,29 @@
 
     /* ------------------------------------------------------------ children */
 
+    function viewOf(c) { return c.left_on ? 'left' : 'here'; }
+
     function renderChildren() {
         var box = q('[data-jc-children]');
         var term = (q('#jc-search').value || '').trim().toLowerCase();
         box.textContent = '';
-        var shown = data.children.filter(function (c) {
+        var counts = { here: 0, left: 0 };
+        data.children.forEach(function (c) { counts[viewOf(c)]++; });
+        if (!counts.left) view = 'here';   // the last one was brought back
+        q('[data-jc-left-view]').hidden = !counts.left;
+        Object.keys(counts).forEach(function (v) {
+            q('[data-jc-count="' + v + '"]').textContent = HOD.format.number(counts[v]);
+            q('[data-action="jc.view"][data-view="' + v + '"]').setAttribute('aria-pressed', v === view ? 'true' : 'false');
+        });
+        var matches = data.children.filter(function (c) {
             if (!term) return true;
             return [c.child_first_name, c.child_last_name, c.parent_fname, c.parent_lname, c.parent2_fname, c.parent2_lname].join(' ').toLowerCase().indexOf(term) !== -1;
         });
+        var shown = matches.filter(function (c) { return viewOf(c) === view; });
         if (!shown.length) {
             var wrap = el('div', 'col-span-full');
-            wrap.appendChild(empty(data.children.length ? 'No child matches' : 'No children yet', !data.children.length && boot.canEdit ? 'Use Register child.' : '', 'baby'));
+            var hint = matches.length ? 'Found under ' + (view === 'here' ? 'Left' : 'Attending') + '.' : (!data.children.length && boot.canEdit ? 'Use Register child.' : '');
+            wrap.appendChild(empty(!data.children.length ? 'No children yet' : (term ? 'No child matches' : 'Nobody attending'), hint, 'baby'));
             box.appendChild(wrap);
             return;
         }
@@ -166,6 +179,7 @@
             var hw = el('div', 'min-w-0');
             hw.appendChild(el('h3', 'ui-h3 truncate', name(c.child_first_name, c.child_last_name)));
             hw.appendChild(el('p', 'ui-meta', age(c.dob) || 'Age not given'));
+            if (c.left_on) hw.appendChild(badge('Left ' + day(c.left_on)));
             head.appendChild(hw);
             card.appendChild(head);
 
@@ -196,12 +210,45 @@
             }
             card.appendChild(g);
 
-            if (boot.canEdit) card.appendChild(button('Edit', { icon: 'pencil', data: { action: 'jc.child.edit', id: c.id } }));
+            if (boot.canEdit) {
+                var acts = el('div', 'flex flex-wrap gap-2');
+                acts.appendChild(button('Edit', { icon: 'pencil', data: { action: 'jc.child.edit', id: c.id } }));
+                if (c.left_on) acts.appendChild(button('Bring back', { icon: 'rotate-ccw', data: { action: 'jc.child.back', id: c.id } }));
+                else if (data.leftReady) acts.appendChild(button('Mark as left', { variant: 'ghost', icon: 'log-out', data: { action: 'jc.child.left', id: c.id } }));
+                card.appendChild(acts);
+            }
             box.appendChild(card);
         });
     }
 
     HOD.actions.on('jc.filter', renderChildren);
+    HOD.actions.on('jc.view', function (btn) { view = btn.getAttribute('data-view'); renderChildren(); });
+
+    function childOf(btn) {
+        return data.children.filter(function (x) { return String(x.id) === btn.getAttribute('data-id'); })[0];
+    }
+
+    function setLeft(btn, c, left, done) {
+        HOD.busy(btn, true);
+        return HOD.api(API, { action: 'set_left', data: { child_id: c.id, left: left ? 1 : 0 } }).then(function () {
+            HOD.toast(name(c.child_first_name, c.child_last_name) + done, { tone: 'success' });
+            return load();
+        }).catch(function () {}).then(function () { HOD.busy(btn, false); });
+    }
+
+    HOD.actions.on('jc.child.left', function (btn) {
+        var c = childOf(btn);
+        if (!c) return;
+        HOD.confirm({
+            title: 'Mark ' + name(c.child_first_name, c.child_last_name) + ' as left?',
+            message: 'They come off new attendance sheets. Past attendance stays.',
+            confirmLabel: 'Mark as left'
+        }).then(function (yes) { if (yes) setLeft(btn, c, true, ' is marked as left.'); });
+    });
+    HOD.actions.on('jc.child.back', function (btn) {
+        var c = childOf(btn);
+        if (c) setLeft(btn, c, false, ' is attending again.');
+    });
 
     /* ------------------------------------------------------------- classes */
 
@@ -659,7 +706,7 @@
 
     HOD.actions.on('jc.child.new', function () { openChild(null); });
     HOD.actions.on('jc.child.edit', function (btn) {
-        var c = data.children.filter(function (x) { return String(x.id) === btn.getAttribute('data-id'); })[0];
+        var c = childOf(btn);
         if (c) openChild(c);
     });
 
@@ -873,6 +920,7 @@
             data.services = res.services || [];
             data.curriculums = res.curriculums || [];
             data.detailsReady = !!res.details_ready;
+            data.leftReady = !!res.left_ready;
             data.today = res.today || '';
             q('[data-jc-error]').hidden = true;
             renderChildren();

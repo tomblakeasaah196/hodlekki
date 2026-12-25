@@ -14,7 +14,9 @@
 //   - "Send to Embrace": the required fields (first name, last name, phone,
 //     where they live, gender; email optional), the duplicate phone check, and
 //     the first timer it creates;
-//   - the migration's shape and the endpoint's permission levels.
+//   - a child marked as left: off new sheets and "All present", still on the
+//     earlier ones, and back when brought back;
+//   - the migrations' shape and the endpoint's permission levels.
 //
 // Run from the repo root:
 //     php tests/junior_church_test.php
@@ -132,6 +134,30 @@ ok('All present clocks in the rest, the late child included', $n === 2 && $sheet
 ok('…without changing who was already in', $sheet[11]['checked_in_at'] === '2026-12-13 09:30:00' && $sheet[11]['checked_in_by_first'] === 'Peace');
 ok('…one row per child', (int) $pdo->query('SELECT COUNT(*) FROM junior_church_attendance WHERE service_id = 100')->fetchColumn() === 3);
 
+// ---- a child marked as left (25 Dec 2026)
+$left = jc_test_db(true);
+ok('left: before its migration nothing changes and nothing breaks', !jc_left_ready($left) && !jc_set_left($left, 11, '2026-12-20')
+    && jc_attending_sql($left, 'jc') === '' && !jc_had_left($left, 11, 100) && count(jc_sheet($left, 100)) === 3);
+$left = jc_test_db(true);
+$left->exec('ALTER TABLE junior_church_roster ADD COLUMN left_on DATE NULL');
+$left->exec("INSERT INTO junior_church_services (id, service_date, teacher_id, topic) VALUES (99, '2026-12-06', 1, 'Before'), (101, '2026-12-20', 1, 'That day'), (102, '2026-12-27', 1, 'After')");
+$onSheet = static fn (int $class): array => array_map('intval', array_column(jc_sheet($left, $class), 'child_id'));
+jc_clock_in($left, 100, 11, 1, '2026-12-13 09:30:00');
+jc_clock_in($left, 101, 11, 1, '2026-12-20 09:30:00');
+$before = jc_day_counts($left, ['2026-12-13', '2026-12-20']);
+ok('marking a child as left on the 20th', jc_set_left($left, 11, '2026-12-20') && jc_attending_sql($left, 'jc') === ' AND jc.left_on IS NULL');
+ok('…earlier classes still list them, clocked in or not', $onSheet(100) === [10, 11, 12] && $onSheet(99) === [10, 11, 12]);
+ok('…a class on or after that day does not', $onSheet(102) === [10, 12]);
+ok('…unless they were clocked in there, so the list matches its count', $onSheet(101) === [10, 11, 12]);
+ok('…past figures do not move', jc_day_counts($left, ['2026-12-13', '2026-12-20']) === $before && $before['2026-12-20']['children'] === 1);
+ok('All present leaves them out', jc_clock_in_all($left, 102, 1, '2026-12-27 10:00:00') === 2 && jc_day_counts($left, ['2026-12-27'])['2026-12-27']['children'] === 2);
+ok('a sheet opened before they were marked cannot clock them in', jc_had_left($left, 11, 102) && !jc_had_left($left, 11, 100) && !jc_had_left($left, 10, 102));
+jc_start_sheet($left, 103, '2027-01-03');
+jc_start_sheet($left, 98, '2026-11-29');
+$rows = static fn (int $class): array => array_map('intval', $left->query("SELECT child_id FROM junior_church_attendance WHERE service_id = {$class} ORDER BY child_id")->fetchAll(PDO::FETCH_COLUMN));
+ok('a new class starts without them; one logged late for an earlier day keeps them', $rows(103) === [10, 12] && $rows(98) === [10, 11, 12]);
+ok('brought back: on the sheet again', jc_set_left($left, 11, null) && in_array(11, $onSheet(102), true) && !jc_had_left($left, 11, 102));
+
 // ---- helpers
 $added = jc_set_helpers($pdo, 100, [2, 1, 2, 0], 1);
 ok('helpers: the lead teacher and repeats left out; the new one returned', $added === [2]);
@@ -187,8 +213,12 @@ foreach (['memory_verse', 'bible_passage', 'parent_note', 'checked_in_at', 'chec
 ok('…creates the helpers table if not there', str_contains($mig, 'CREATE TABLE IF NOT EXISTS junior_church_service_helpers'));
 ok('…plain ;-terminated SQL (no DELIMITER)', !preg_match('/^\s*DELIMITER\b/mi', $mig));
 
+$leftMig = (string) @file_get_contents($root . '/db/migrations/20261230090000_junior_church_child_left.sql');
+ok('left_on is added only when missing, plain SQL', substr_count($leftMig, "column_name = 'left_on') = 0") === 1 && !preg_match('/^\s*DELIMITER\b/mi', $leftMig));
+ok("Charis' two birthday lists leave out the children who have left", substr_count((string) file_get_contents($root . '/api/charis_api.php'), "jc_attending_sql(\$pdo, 'jc')") === 2);
+
 $api = (string) file_get_contents($root . '/api/junior_church_api.php');
-foreach (['update_service', 'clock_in', 'clock_out', 'send_guardian'] as $a) {
+foreach (['update_service', 'clock_in', 'clock_out', 'set_left', 'send_guardian'] as $a) {
     ok("the endpoint needs Edit for {$a}", (bool) preg_match("/'{$a}' => 'edit'/", $api));
 }
 $page = (string) file_get_contents($root . '/modules/junior_church/index.php');

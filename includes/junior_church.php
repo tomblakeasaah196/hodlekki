@@ -2,7 +2,7 @@
 // /includes/junior_church.php
 //
 // Junior Church helpers shared by api/junior_church_api.php,
-// api/parent_portal_api.php, includes/church_attendance.php,
+// api/parent_portal_api.php, api/charis_api.php, includes/church_attendance.php,
 // cron/automation_tick.php and tests/junior_church_test.php (SQLite).
 //
 //   - The class's extra details (memory verse, Bible passage, a note for
@@ -18,6 +18,9 @@
 //     count of visiting children, and the Sunday "take attendance" reminder
 //     (jc_reminders_run()), added 25 Dec 2026 by
 //     db/migrations/20261229090000_junior_church_visitors_reminders.sql.
+//   - A child marked as left (junior_church_roster.left_on, added by
+//     db/migrations/20261230090000_junior_church_child_left.sql): off every
+//     sheet from that day on, still on the earlier ones.
 //
 // The junior_church_* tables predate db/migrations/. Code reaches production
 // before its migration runs, so every new column is read through a readiness
@@ -76,6 +79,40 @@ function jc_helpers_ready(PDO $pdo): bool
 function jc_visitors_ready(PDO $pdo): bool
 {
     return jc_columns_ready($pdo, 'junior_church_services', ['visitor_count']);
+}
+
+/** A child can be marked as left. */
+function jc_left_ready(PDO $pdo): bool
+{
+    return jc_columns_ready($pdo, 'junior_church_roster', ['left_on']);
+}
+
+/** " AND <alias>.left_on IS NULL": only the children still attending ('' before the migration). */
+function jc_attending_sql(PDO $pdo, string $alias): string
+{
+    return jc_left_ready($pdo) ? " AND {$alias}.left_on IS NULL" : '';
+}
+
+/** Marks a child as left on $on ('Y-m-d'), or brings them back (null). False before the migration. */
+function jc_set_left(PDO $pdo, int $childId, ?string $on): bool
+{
+    if (!jc_left_ready($pdo)) {
+        return false;
+    }
+    $pdo->prepare('UPDATE junior_church_roster SET left_on = ? WHERE id = ?')->execute([$on, $childId]);
+    return true;
+}
+
+/** Had this child left by the day of this class? (A sheet opened before they were marked still lists them.) */
+function jc_had_left(PDO $pdo, int $childId, int $serviceId): bool
+{
+    if (!jc_left_ready($pdo)) {
+        return false;
+    }
+    $stmt = $pdo->prepare('SELECT 1 FROM junior_church_roster c
+                            WHERE c.id = ? AND c.left_on <= (SELECT DATE(s.service_date) FROM junior_church_services s WHERE s.id = ?)');
+    $stmt->execute([$childId, $serviceId]);
+    return (bool) $stmt->fetchColumn();
 }
 
 /** The new class columns for a SELECT over services aliased $alias (NULLs before the migration). */
@@ -146,14 +183,26 @@ function jc_set_helpers(PDO $pdo, int $serviceId, array $userIds, int $teacherId
     return $add;
 }
 
+/** A new class's sheet: every child attending on its day, absent until clocked in. */
+function jc_start_sheet(PDO $pdo, int $serviceId, string $serviceDate): void
+{
+    $left = jc_left_ready($pdo);
+    $pdo->prepare("INSERT INTO junior_church_attendance (service_id, child_id, status) SELECT ?, id, 'Absent' FROM junior_church_roster"
+        . ($left ? ' WHERE left_on IS NULL OR left_on > ?' : ''))
+        ->execute($left ? [$serviceId, substr($serviceDate, 0, 10)] : [$serviceId]);
+}
+
 /**
  * The attendance sheet of one class: every child on the roster (a child
  * registered after the class was logged too), clocked in or not, with the
- * time and the teacher who clocked them in once the migration has run.
+ * time and the teacher who clocked them in once the migration has run. A
+ * child who had left by that day is not on it, unless they were clocked in:
+ * the sheet always lists everyone its count includes.
  */
 function jc_sheet(PDO $pdo, int $serviceId): array
 {
     $clock = jc_clock_ready($pdo);
+    $left = jc_left_ready($pdo);
     $stmt = $pdo->prepare('
         SELECT c.id AS child_id, c.child_first_name, c.child_last_name, c.picture_path, c.medical_notes,
                u1.first_name AS parent_fname, u1.phone AS parent_phone, u2.phone AS parent2_phone,
@@ -164,9 +213,11 @@ function jc_sheet(PDO $pdo, int $serviceId): array
         LEFT JOIN junior_church_attendance a ON a.child_id = c.id AND a.service_id = ?
         LEFT JOIN users u1 ON c.parent_id = u1.id
         LEFT JOIN users u2 ON c.parent2_id = u2.id'
-        . ($clock ? ' LEFT JOIN users cb ON cb.id = a.checked_in_by' : '') . '
+        . ($clock ? ' LEFT JOIN users cb ON cb.id = a.checked_in_by' : '')
+        . ($left ? ' WHERE c.left_on IS NULL OR a.status = \'Present\'
+                        OR c.left_on > (SELECT DATE(s.service_date) FROM junior_church_services s WHERE s.id = ?)' : '') . '
         ORDER BY c.child_first_name ASC, c.child_last_name ASC');
-    $stmt->execute([$serviceId]);
+    $stmt->execute($left ? [$serviceId, $serviceId] : [$serviceId]);
     return $stmt->fetchAll(PDO::FETCH_ASSOC);
 }
 
@@ -208,7 +259,7 @@ function jc_clock_out(PDO $pdo, int $serviceId, int $childId): bool
     return $stmt->rowCount() > 0;
 }
 
-/** Clocks in every child of the roster not in yet. Returns how many were clocked in. */
+/** Clocks in every child on the sheet not in yet (so never one who has left). Returns how many were clocked in. */
 function jc_clock_in_all(PDO $pdo, int $serviceId, int $byUser, ?string $now = null): int
 {
     $n = 0;

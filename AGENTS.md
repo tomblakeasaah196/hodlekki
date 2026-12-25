@@ -462,6 +462,11 @@ Tests: `tests/church_attendance_test.php`.
   service by DATE. `church_junior_for_events()` gives a day's children to one
   service only, so two services on a day never count them twice. The Classes
   list flags a class on a day with no service.
+- **Children who have left** (`junior_church_roster.left_on`, NULL while they
+  attend): off every sheet dated from that day on, off "All present" and off
+  Charis' birthday lists (`jc_attending_sql()`); past sheets and figures keep
+  them. Anything new that lists children to act on filters the same way; the
+  parent portal still shows a parent their child's history.
 - **Like for like**: every change or average goes through
   `church_compare_on()` (Analytics: `ea_compare()`). When Junior Church was
   taken at some of the services compared and not at others, the comparison

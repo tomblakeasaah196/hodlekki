@@ -7,8 +7,9 @@
 // Access: the 'junior_church' row of Roles & permissions (pastors, and the
 // seats of the department that owns it). View reads; Create logs a class and
 // uploads curriculum; Edit registers or changes a child, edits a class, clocks
-// children in and out, enters the visitor count, and sends a new guardian to
-// Embrace; Delete removes curriculum. Writes need the CSRF token.
+// children in and out, enters the visitor count, marks a child as left (or
+// brings them back), and sends a new guardian to Embrace; Delete removes
+// curriculum. Writes need the CSRF token.
 
 require_once '../includes/db.php';
 require_once '../includes/upload_guard.php';
@@ -25,7 +26,7 @@ $user_id = (int) ($_SESSION['user_id'] ?? 0);
 api_require_can('junior_church', 'view');
 $jc_level = ['save_child' => 'edit', 'create_service' => 'create', 'update_service' => 'edit', 'upload_curriculum' => 'create',
     'delete_curriculum' => 'delete', 'mark_attendance' => 'edit', 'mark_all_present' => 'edit',
-    'clock_in' => 'edit', 'clock_out' => 'edit', 'set_visitors' => 'edit', 'send_guardian' => 'edit'][$action] ?? null;
+    'clock_in' => 'edit', 'clock_out' => 'edit', 'set_visitors' => 'edit', 'set_left' => 'edit', 'send_guardian' => 'edit'][$action] ?? null;
 if ($jc_level !== null) {
     api_require_can('junior_church', $jc_level);
 }
@@ -204,6 +205,7 @@ try {
                 'services' => $services,
                 'curriculums' => $curriculums,
                 'details_ready' => jc_details_ready($pdo),
+                'left_ready' => jc_left_ready($pdo),
                 'today' => date('Y-m-d'),
             ]);
             break;
@@ -299,6 +301,24 @@ try {
             echo json_encode(['status' => 'success', 'message' => $msg]);
             break;
 
+        // A child who no longer comes (moved away, or in main church now), or
+        // is back. Nobody is told: it only changes the desk's own lists.
+        case 'set_left':
+            $child_id = (int) ($_POST['child_id'] ?? 0);
+            $left = (string) ($_POST['left'] ?? '');
+            $known = $pdo->prepare('SELECT 1 FROM junior_church_roster WHERE id = ?');
+            $known->execute([$child_id]);
+            if (!in_array($left, ['0', '1'], true) || !$known->fetchColumn()) {
+                echo json_encode(['status' => 'error', 'message' => 'That child record no longer exists.']);
+                exit;
+            }
+            if (!jc_set_left($pdo, $child_id, $left === '1' ? date('Y-m-d') : null)) {
+                echo json_encode(['status' => 'error', 'message' => 'Not ready yet. Try again in a few minutes.']);
+                exit;
+            }
+            echo json_encode(['status' => 'success']);
+            break;
+
         // ==========================================
         // ACTION 3: LOG A SUNDAY CLASS
         // ==========================================
@@ -327,9 +347,7 @@ try {
                     ->execute($vals);
                 $new_service_id = (int) $pdo->lastInsertId();
 
-                // Every registered child on the sheet, absent until clocked in
-                $pdo->prepare("INSERT INTO junior_church_attendance (service_id, child_id, status) SELECT ?, id, 'Absent' FROM junior_church_roster")
-                    ->execute([$new_service_id]);
+                jc_start_sheet($pdo, $new_service_id, $r['service_date']);
                 $added = jc_set_helpers($pdo, $new_service_id, $in['helpers'], $r['teacher_id']);
 
                 // Tell the teacher and the helpers
@@ -526,6 +544,10 @@ try {
             $known->execute([$service_id, $child_id]);
             if ($service_id <= 0 || $child_id <= 0 || (int) $known->fetchColumn() !== 2) {
                 echo json_encode(['status' => 'error', 'message' => 'That class or child no longer exists.']);
+                exit;
+            }
+            if ($in && jc_had_left($pdo, $child_id, $service_id)) {
+                echo json_encode(['status' => 'error', 'message' => 'This child is marked as left. Bring them back under Children first.']);
                 exit;
             }
             if ($in) {
