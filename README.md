@@ -210,7 +210,8 @@ password resets first, then alerts, automations and campaigns) under the
 domain's hourly sending budget, which it shares with the ERP mailboxes;
 church news waits for the 07:00–20:00 window. `automation_tick.php` runs the
 Embrace / Assimilation / Charis automations that are switched on (each
-occasion once, each person once per step). Both are safe to overlap and do
+occasion once, each person once per step), and sends Junior Church its Sunday
+reminder to take attendance. Both are safe to overlap and do
 nothing until `db/migrate.php` has created their tables. `--status` on either
 prints where things stand; `automation_tick.php --dry-run` lists who would get
 what without sending anything. `email_bounces.php` reads system@'s inbox:

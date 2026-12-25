@@ -5,6 +5,7 @@
 require_once '../includes/db.php';
 require_once __DIR__ . '/../includes/status_ladder.php';
 require_once __DIR__ . '/../includes/department_attendance.php';
+require_once __DIR__ . '/../includes/church_attendance.php';
 require_once __DIR__ . '/../includes/html_allowlist.php';
 header('Content-Type: application/json');
 
@@ -148,6 +149,12 @@ try {
                 LIMIT 50
             ");
             $events = $stmt->fetchAll(PDO::FETCH_ASSOC);
+            // "N attended" is main church + Junior Church, as in Analytics.
+            $junior = church_junior_for_events($pdo, array_column($events, 'id'));
+            foreach ($events as &$ev) {
+                $ev['total_attendance'] = (int) $ev['total_attendance'] + ($junior[(int) $ev['id']]['total'] ?? 0);
+            }
+            unset($ev);
 
             echo json_encode(['status' => 'success', 'data' => $events]);
             break;
@@ -1501,11 +1508,19 @@ try {
                 if (in_array($status, $timerStatuses, true)) $timerRows[] = $row;
             }
 
+            // Junior Church keeps its own register: counts only, never names.
+            $church = count($attendanceRowsRaw);
+            $junior = church_junior_for_events($pdo, [$event_id])[$event_id];
+            $juniorLine = $junior['state'] !== 'taken' ? '' : ' Junior Church adds ' . $junior['total']
+                . ($junior['visitors'] > 0 ? ' (' . $junior['visitors'] . ' visiting)' : '') . '.';
+
             echo json_encode([
                 'status'=>'success',
                 'kpis'=>[
                     'mode'=>'attendance',
-                    'total'=>count($attendanceRowsRaw),
+                    'total'=>$church + $junior['total'],
+                    'church'=>$church,
+                    'junior'=>$junior,
                     'registered'=>$registered,
                     'gender'=>[
                         'male'=>count($maleRows),
@@ -1519,9 +1534,9 @@ try {
                     'details'=>[
                         'card1'=>[
                             'title'=>'Attendance',
-                            'subtitle'=>'Everyone marked present for this service.',
+                            'subtitle'=>'Everyone marked present in main church.' . $juniorLine,
                             'groups'=>[
-                                ['label'=>'Marked present', 'rows'=>$normaliseRows($attendanceRowsRaw)]
+                                ['label'=>'Main church', 'rows'=>$normaliseRows($attendanceRowsRaw)]
                             ]
                         ],
                         'card2'=>[

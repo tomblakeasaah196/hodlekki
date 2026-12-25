@@ -110,7 +110,11 @@
         if ((k.mode || 'workflow') === 'attendance') {
             var g = k.gender || {}, mix = k.member_mix || {};
             var unknown = Number(g.unknown || 0);
-            setTile('card1', 'Attendance', num(k.total), 'Present' + (k.registered ? ' · ' + num(k.registered) + ' registered' : ''));
+            // Main church + Junior Church, with the split under it (no split on a day with no class).
+            var jc = k.junior || {};
+            var split = jc.state === 'taken' ? num(k.church) + ' main · ' + num(jc.total) + ' junior'
+                : (jc.state === 'not_taken' ? '<span class="text-warning">Junior Church not taken</span>' : 'Present');
+            setTile('card1', 'Attendance', num(k.total), split + (k.registered ? ' · ' + num(k.registered) + ' registered' : ''));
             setTile('card2', 'Gender split', '<span class="text-primary">' + num(g.male) + '</span> <span class="text-ink-subtle">/</span> <span class="text-brand-red">' + num(g.female) + '</span>',
                 unknown ? '<span class="text-warning">' + num(unknown) + ' gender not on file</span>' : 'Male / female');
             setTile('card3', 'Members / timers', num(mix.members) + ' <span class="text-ink-subtle">/</span> ' + num(mix.timers), 'Members / 1st to 3rd timers');

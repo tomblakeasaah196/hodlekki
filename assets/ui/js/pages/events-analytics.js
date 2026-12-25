@@ -2,6 +2,8 @@
 // The Events page's Analytics tab: Sunday and Midweek service attendance over
 // a period (counts, trend, gender, status, region, the services table), a
 // service's own detail, comparing two periods, and a CSV of what is loaded.
+// Every total is main church + Junior Church, with the split beside it; a
+// comparison the server made on main church alone says so (onMain()).
 // Data: /api/event_analytics_api.php (the attendance roster; never the
 // registrations). Charts: HOD.chart (the vendored Chart.js).
 (function () {
@@ -32,7 +34,13 @@
     function full(d) { return EV.parseDate(d).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }); }
     function iso(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
     function trim(t) { return t && t.length > 30 ? t.slice(0, 28) + '…' : (t || ''); }
-    function pct(from, to) { return from ? Math.round((to - from) / from * 1000) / 10 : null; }
+    function onMain(on) { return on === 'church' ? ' main church' : ''; }
+    /** "260 / 52", or what is missing when Junior Church has no figure. */
+    function splitHtml(church, junior, state) {
+        if (state === 'taken') return num(church) + ' / ' + num(junior);
+        return num(church) + (state === 'not_taken' ? ' / <span class="text-warning">not taken</span>' : '');
+    }
+    function hasJunior(o) { return o.events.some(function (e) { return e.junior_state !== 'none'; }); }
     function monthsAgo(n) { var d = new Date(); d.setMonth(d.getMonth() - n); return iso(d); }
     function catName(c) { return c === 'Sunday_Service' ? 'Sunday Service' : 'Midweek Service'; }
 
@@ -121,7 +129,8 @@
             an.overview = res;
             if (!res.events || !res.events.length) { show('empty'); $('#an-summary').textContent = ''; return; }
             show('content');
-            $('#an-summary').textContent = 'Showing ' + EV.plural(res.events.length, 'service') + ', ' + short(res.range.start) + ' – ' + short(res.range.end) + '.';
+            $('#an-summary').textContent = 'Showing ' + EV.plural(res.events.length, 'service') + ', ' + short(res.range.start) + ' – ' + short(res.range.end) + '.' +
+                (res.kpis.junior_not_taken ? ' Junior Church not taken at ' + num(res.kpis.junior_not_taken) + '.' : '');
             renderKpis(res);
             renderTrend(res);
             renderGender(res);
@@ -153,11 +162,12 @@
         var k = o.kpis;
         $('#an-kpis').innerHTML = [
             stat('Services held', num(k.services_count), esc(o.category_label)),
-            stat('Total attendance', num(k.total_attendance), esc(EV.plural(k.services_count, 'service')), EV.delta(k.growth_pct)),
-            stat('Average', num(k.avg_attendance), k.baseline_avg !== null ? 'Usual ' + num(k.baseline_avg) : 'No baseline yet', k.baseline_avg !== null ? EV.delta(k.avg_vs_baseline) : ''),
+            stat('Total attendance', num(k.total_attendance), k.junior_total ? num(k.church_total) + ' main · ' + num(k.junior_total) + ' junior' : esc(EV.plural(k.services_count, 'service')),
+                EV.delta(k.growth_pct, onMain(k.growth_on))),
+            stat('Average', num(k.avg_attendance), k.baseline_avg !== null ? 'Usual ' + num(k.baseline_avg) : 'No baseline yet', k.baseline_avg !== null ? EV.delta(k.avg_vs_baseline, onMain(k.baseline_on)) : ''),
             stat('Highest', num(k.peak.total), esc(trim(k.peak.title) + ' · ' + short(k.peak.date)), null, k.peak.id),
             stat('Lowest', num(k.lowest.total), esc(trim(k.lowest.title) + ' · ' + short(k.lowest.date)), null, k.lowest.id),
-            stat('First timers', num(k.first_timers_total), esc(k.first_timer_rate + '% of attendance'))
+            stat('First timers', num(k.first_timers_total), esc(k.first_timer_rate + '% of ' + (k.junior_total ? 'main church' : 'attendance')))
         ].join('');
     }
 
@@ -173,9 +183,12 @@
             data: {
                 labels: t.map(function (b) { return b.label; }),
                 datasets: [
-                    { label: 'Attendance', data: totals, borderColor: NAVY, backgroundColor: 'rgba(29,53,106,0.08)', fill: true, pointRadius: 4, pointHoverRadius: 6, pointBackgroundColor: NAVY },
+                    { label: 'Attendance', data: totals, borderColor: NAVY, backgroundColor: 'rgba(29,53,106,0.08)', fill: true, pointRadius: 4, pointHoverRadius: 6, pointBackgroundColor: NAVY }
+                ].concat(hasJunior(o) ? [
+                    { label: 'Junior Church', data: t.map(function (b) { return b.junior; }), borderColor: o.status_colors.Junior_Church, pointRadius: 3, pointHoverRadius: 5, pointBackgroundColor: o.status_colors.Junior_Church, fill: false }
+                ] : []).concat([
                     { label: 'Average', data: totals.map(function () { return Math.round(avg * 10) / 10; }), borderColor: GREY, borderDash: [6, 6], borderWidth: 1.5, pointRadius: 0, fill: false, tension: 0 }
-                ]
+                ])
             },
             options: {
                 plugins: { legend: { position: 'top' } },
@@ -284,19 +297,22 @@
         if (an.page > pages) an.page = pages;
         var start = (an.page - 1) * PER_PAGE;
         var pageRows = rows.slice(start, start + PER_PAGE);
+        var junior = hasJunior(an.overview);   // the Midweek table has no Junior Church column
+        $('#an-split-col').hidden = !junior;
 
         $('#an-rows').innerHTML = pageRows.length ? pageRows.map(function (e) {
             return '<tr>' +
                 '<td data-label="Date" class="ui-num whitespace-nowrap">' + esc(short(e.event_date)) + '</td>' +
                 '<td data-label="Title"><span class="ui-table__primary">' + esc(e.title) + '</span></td>' +
                 '<td data-label="Attendance" class="ui-num font-semibold">' + num(e.total) + '</td>' +
+                (junior ? '<td data-label="Main / junior" class="ui-num">' + splitHtml(e.church, e.junior, e.junior_state) + '</td>' : '') +
                 '<td data-label="Male / female" class="ui-num"><span class="text-primary">' + num(e.male) + '</span> / <span class="text-brand-red">' + num(e.female) + '</span></td>' +
                 '<td data-label="1st timers" class="ui-num">' + num(e.first_timers) + '</td>' +
                 '<td data-label="Workers" class="ui-num">' + num(e.workers) + '</td>' +
-                '<td data-label="vs previous">' + EV.delta(e.vs_previous) + '</td>' +
+                '<td data-label="vs previous">' + EV.delta(e.vs_previous, onMain(e.vs_previous_on)) + '</td>' +
                 '<td data-label="Details"><button type="button" class="ui-btn ui-btn--ghost ui-btn--sm ui-btn--icon" data-action="an.event" data-id="' + Number(e.id) + '" aria-label="Details of ' + esc(e.title) + '" data-tooltip="Details">' + HOD.icon('eye') + '</button></td>' +
             '</tr>';
-        }).join('') : '<tr><td colspan="8">' + EV.emptyHtml('search', 'No matching services', '') + '</td></tr>';
+        }).join('') : '<tr><td colspan="' + (junior ? 9 : 8) + '">' + EV.emptyHtml('search', 'No matching services', '') + '</td></tr>';
 
         $('#an-page-info').textContent = 'Showing ' + (total ? start + 1 : 0) + '–' + Math.min(start + PER_PAGE, total) + ' of ' + total;
         var html = '';
@@ -322,7 +338,7 @@
         $('#an-period-body').innerHTML = events.map(function (e) {
             return '<li><button type="button" class="ui-list__item w-full text-left hover:bg-surface-hover" data-action="an.period-event" data-id="' + Number(e.id) + '">' +
                 '<span class="ui-list__main"><span class="ui-list__title">' + esc(e.title) + '</span><span class="ui-list__meta">' + esc(short(e.event_date) + (e.location ? ' · ' + e.location : '')) + '</span></span>' +
-                '<span class="ui-list__end flex flex-col items-end"><span class="ui-num font-semibold text-ink">' + num(e.total) + '</span>' + EV.delta(e.vs_previous) + '</span></button></li>';
+                '<span class="ui-list__end flex flex-col items-end"><span class="ui-num font-semibold text-ink">' + num(e.total) + '</span>' + EV.delta(e.vs_previous, onMain(e.vs_previous_on)) + '</span></button></li>';
         }).join('');
         HOD.dialog.open('an-period');
     }
@@ -361,9 +377,12 @@
         $('#an-event-desc').textContent = [e.category_label, full(e.event_date), e.location].filter(Boolean).join(' · ');
         var hasRegion = Object.keys(s.region || {}).length > 0;
         var prev = res.previous
-            ? stat('vs previous', num(res.previous.total), esc(short(res.previous.date)), EV.delta(res.previous.delta_pct))
+            ? stat('vs previous', num(res.previous.total), esc(short(res.previous.date)), EV.delta(res.previous.delta_pct, onMain(res.previous.on)))
             : stat('vs previous', '—', 'No earlier service');
-        var base = res.baseline_avg !== null ? stat('vs usual', num(res.baseline_avg), '12-service average', EV.delta(pct(res.baseline_avg, s.total))) : '';
+        var base = res.baseline_avg !== null ? stat('vs usual', num(res.baseline_avg), '12-service average', EV.delta(res.baseline_pct, onMain(res.baseline_on))) : '';
+        var jc = s.junior;
+        var split = jc.state === 'none' ? '' : stat('Main / junior', splitHtml(s.church, jc.total, jc.state),
+            jc.state === 'taken' ? (jc.visitors ? num(jc.visitors) + ' visiting children' : 'Registered children') : 'Class logged, no attendance');
         var notes = String(e.report_notes || '').replace(/<[^>]*>/g, '').trim();
         var notesHtml = '';
         if (notes) {
@@ -376,7 +395,7 @@
         $('#an-event-body').innerHTML =
             (e.ministers && e.ministers.length ? '<div class="ui-chips flex-wrap">' + e.ministers.map(function (m) { return '<span class="ui-chip">' + esc(m.name || '') + '</span>'; }).join('') + '</div>' : '') +
             '<div class="grid grid-cols-2 gap-3 md:grid-cols-4">' +
-                stat('Attendance', num(s.total)) +
+                stat('Attendance', num(s.total)) + split +
                 stat('Male / female', '<span class="text-primary">' + num(s.male) + '</span> / <span class="text-brand-red">' + num(s.female) + '</span>') +
                 stat('1st timers', num(s.first_timers)) + stat('Workers', num(s.workers)) + prev + base +
             '</div>' +
@@ -388,7 +407,7 @@
                 chartBox('an-ev-region', 'By region', '', hasRegion, 'No region data.', 'h-48') +
             '</div>' + notesHtml +
             '<section><button type="button" class="flex w-full items-center gap-2 rounded-ui border border-line bg-surface-sunken px-4 py-3 text-left" data-action="an.roster" aria-expanded="false" aria-controls="an-roster">' +
-                '<span class="flex-1 text-sm font-semibold text-ink">Attendees</span><span class="ui-badge ui-num">' + num(res.roster.length) + '</span>' + HOD.icon('chevron-down', 'transition-transform') + '</button>' +
+                '<span class="flex-1 text-sm font-semibold text-ink">' + (jc.state === 'none' ? 'Attendees' : 'Main church attendees') + '</span><span class="ui-badge ui-num">' + num(res.roster.length) + '</span>' + HOD.icon('chevron-down', 'transition-transform') + '</button>' +
                 '<div class="mt-3 space-y-2" id="an-roster" hidden><div class="ui-search">' + HOD.icon('search') + '<label class="sr-only" for="an-roster-q">Search attendees</label>' +
                 '<input class="ui-input" type="search" id="an-roster-q" placeholder="Name or phone" autocomplete="off" data-action-input="an.roster-search"></div>' +
                 '<ul class="ui-list max-h-72 overflow-y-auto rounded-ui border border-line" id="an-roster-list"></ul></div></section>';
@@ -500,10 +519,13 @@
             '<div class="ui-table-wrap"><table class="ui-table ui-table--compact ui-table--stack"><thead><tr><th scope="col">Measure</th><th scope="col">A</th><th scope="col">B</th><th scope="col">A to B</th></tr></thead><tbody>' +
                 row('Services held', num(A.services_count), num(B.services_count), D.services_count) +
                 row('Total attendance', num(A.total_attendance), num(B.total_attendance), D.total_attendance) +
+                (A.junior || B.junior ? row('Main church', num(A.church), num(B.church), D.church) + row('Junior Church', num(A.junior), num(B.junior), D.junior) : '') +
                 row('Average', num(A.avg_attendance), num(B.avg_attendance), D.avg_attendance) +
                 row('First timers', num(A.first_timers), num(B.first_timers), D.first_timers) +
                 row('Workers present', num(A.workers), num(B.workers), D.workers) +
             '</tbody></table></div>' +
+            (res.compared_on === 'church' ? '<p class="ui-meta">Total and average changes use main church only. ' +
+                EV.info('Junior Church attendance was not taken at every service in these periods, so comparing the combined totals would not be fair.', 'About this comparison') + '</p>' : '') +
             '<div class="relative h-56"><canvas id="an-compare-chart" role="img" aria-label="Comparison chart"></canvas></div>';
         box.hidden = false;
         HOD.chart($('#an-compare-chart'), {
@@ -521,10 +543,11 @@
     HOD.actions.on('an.csv', function () {
         var o = an.overview;
         if (!o || !o.events.length) { HOD.toast('Nothing to export yet.', 'warning'); return; }
-        var lines = [['Date', 'Title', 'Total Attendance', 'Male', 'Female', '1st Timers', 'Workers', 'vs Previous %'].join(',')];
+        var lines = [['Date', 'Title', 'Total Attendance', 'Main Church', 'Junior Church', 'Male', 'Female', '1st Timers', 'Workers', 'vs Previous %', 'Compared On'].join(',')];
         o.events.forEach(function (e) {
-            lines.push([short(e.event_date).replace(/,/g, ''), '"' + String(e.title).replace(/"/g, '""') + '"', e.total, e.male, e.female, e.first_timers, e.workers,
-                e.vs_previous == null ? '' : e.vs_previous].join(','));
+            lines.push([short(e.event_date).replace(/,/g, ''), '"' + String(e.title).replace(/"/g, '""') + '"', e.total, e.church,
+                e.junior_state === 'taken' ? e.junior : (e.junior_state === 'not_taken' ? 'Not taken' : ''), e.male, e.female, e.first_timers, e.workers,
+                e.vs_previous == null ? '' : e.vs_previous, e.vs_previous == null ? '' : (e.vs_previous_on === 'church' ? 'Main church' : 'Total')].join(','));
         });
         var url = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' }));
         var a = document.createElement('a');

@@ -2,7 +2,8 @@
 // /includes/junior_church.php
 //
 // Junior Church helpers shared by api/junior_church_api.php,
-// api/parent_portal_api.php and tests/junior_church_test.php (SQLite).
+// api/parent_portal_api.php, includes/church_attendance.php,
+// cron/automation_tick.php and tests/junior_church_test.php (SQLite).
 //
 //   - The class's extra details (memory verse, Bible passage, a note for
 //     parents) and its helpers (assistant teachers), added 13 Dec 2026 by
@@ -13,6 +14,10 @@
 //     undoes a mistaken clock-in.
 //   - A guardian who is not a member yet, sent to Embrace as a first timer
 //     with the fields the Junior Church desk must fill.
+//   - A day's figures for the consolidated attendance (jc_day_counts()), the
+//     count of visiting children, and the Sunday "take attendance" reminder
+//     (jc_reminders_run()), added 25 Dec 2026 by
+//     db/migrations/20261229090000_junior_church_visitors_reminders.sql.
 //
 // The junior_church_* tables predate db/migrations/. Code reaches production
 // before its migration runs, so every new column is read through a readiness
@@ -21,20 +26,32 @@
 
 const JC_GUARDIAN_GENDERS = ['Male', 'Female'];
 
+/** The most visiting children one class can enter (a typing slip, not a limit anyone meets). */
+const JC_VISITORS_MAX = 500;
+
+/** A day with no class: see jc_day_counts(). */
+const JC_DAY_NONE = ['state' => 'none', 'children' => 0, 'visitors' => 0, 'total' => 0];
+
+/** The Sunday reminders, Lagos time: [from, until). The end is only for a cron that woke up late. */
+const JC_REMINDERS = ['morning' => ['09:00', '12:00'], 'noon' => ['12:00', '15:00']];
+
 /** True once a probe query on these columns runs (memoised per connection). */
 function jc_columns_ready(PDO $pdo, string $table, array $columns): bool
 {
-    static $memo = [];
-    $key = spl_object_id($pdo) . '|' . $table . '|' . implode(',', $columns);
-    if (!array_key_exists($key, $memo)) {
+    static $memo = null;
+    $memo ??= new WeakMap();   // by connection, not by object id: ids are reused
+    $seen = $memo[$pdo] ?? [];
+    $key = $table . '|' . implode(',', $columns);
+    if (!array_key_exists($key, $seen)) {
         try {
             $pdo->query('SELECT ' . implode(', ', $columns) . ' FROM ' . $table . ' WHERE 1 = 0');
-            $memo[$key] = true;
+            $seen[$key] = true;
         } catch (Throwable $e) {
-            $memo[$key] = false;
+            $seen[$key] = false;
         }
+        $memo[$pdo] = $seen;
     }
-    return $memo[$key];
+    return $seen[$key];
 }
 
 /** The class's memory verse, Bible passage and note for parents can be stored. */
@@ -53,6 +70,12 @@ function jc_clock_ready(PDO $pdo): bool
 function jc_helpers_ready(PDO $pdo): bool
 {
     return jc_columns_ready($pdo, 'junior_church_service_helpers', ['service_id', 'user_id']);
+}
+
+/** A class's count of visiting children can be stored. */
+function jc_visitors_ready(PDO $pdo): bool
+{
+    return jc_columns_ready($pdo, 'junior_church_services', ['visitor_count']);
 }
 
 /** The new class columns for a SELECT over services aliased $alias (NULLs before the migration). */
@@ -196,6 +219,206 @@ function jc_clock_in_all(PDO $pdo, int $serviceId, int $byUser, ?string $now = n
         }
     }
     return $n;
+}
+
+/** A typed visitor count: null for empty (not entered), the number, or false when it is not one. */
+function jc_visitor_count(mixed $value): int|null|false
+{
+    $value = is_string($value) || is_int($value) ? trim((string) $value) : 'x';
+    if ($value === '') {
+        return null;
+    }
+    return ctype_digit($value) && strlen($value) <= 4 && (int) $value <= JC_VISITORS_MAX ? (int) $value : false;
+}
+
+/** Stores a class's count of visiting children (null clears it). False before the migration. */
+function jc_set_visitors(PDO $pdo, int $serviceId, ?int $count): bool
+{
+    if (!jc_visitors_ready($pdo)) {
+        return false;
+    }
+    $pdo->prepare('UPDATE junior_church_services SET visitor_count = ? WHERE id = ?')->execute([$count, $serviceId]);
+    return true;
+}
+
+/**
+ * Junior Church's figures on each of $dates ('Y-m-d'):
+ *   [date => ['state' => …, 'children' => …, 'visitors' => …, 'total' => …]]
+ * children  registered children clocked in, each counted once however many
+ *           classes ran that day;
+ * visitors  the visiting children entered, added up over the day's classes;
+ * state     'none'       no class was logged for that day;
+ *           'not_taken'  a class was logged, but nobody was clocked in and no
+ *                        visitor count was entered: NOT the same as zero came;
+ *           'taken'      there are figures.
+ * Every day is 'none' where the Junior Church tables do not exist.
+ *
+ * @param list<string> $dates
+ */
+function jc_day_counts(PDO $pdo, array $dates): array
+{
+    $out = [];
+    foreach ($dates as $date) {
+        $date = substr((string) $date, 0, 10);
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/D', $date)) {
+            $out[$date] = JC_DAY_NONE;
+        }
+    }
+    if (!$out || !jc_columns_ready($pdo, 'junior_church_services', ['id', 'service_date'])
+        || !jc_columns_ready($pdo, 'junior_church_attendance', ['service_id', 'child_id', 'status'])) {
+        return $out;
+    }
+    $days = array_keys($out);
+    $in = implode(', ', array_fill(0, count($days), '?'));
+
+    $visitors = jc_visitors_ready($pdo) ? 'SUM(s.visitor_count)' : 'NULL';
+    $stmt = $pdo->prepare("SELECT DATE(s.service_date) AS class_day, $visitors AS visitors
+                             FROM junior_church_services s WHERE DATE(s.service_date) IN ($in)
+                            GROUP BY DATE(s.service_date)");
+    $stmt->execute($days);
+    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        $day = substr((string) $row['class_day'], 0, 10);
+        $out[$day]['state'] = $row['visitors'] === null ? 'not_taken' : 'taken';   // 0 is an answer, NULL is not
+        $out[$day]['visitors'] = (int) $row['visitors'];
+    }
+
+    $stmt = $pdo->prepare("SELECT DATE(s.service_date) AS class_day, COUNT(DISTINCT a.child_id) AS children
+                             FROM junior_church_attendance a JOIN junior_church_services s ON s.id = a.service_id
+                            WHERE a.status = 'Present' AND DATE(s.service_date) IN ($in)
+                            GROUP BY DATE(s.service_date)");
+    $stmt->execute($days);
+    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        $day = substr((string) $row['class_day'], 0, 10);
+        $out[$day]['state'] = 'taken';
+        $out[$day]['children'] = (int) $row['children'];
+    }
+
+    foreach ($out as &$d) {
+        $d['total'] = $d['children'] + $d['visitors'];
+    }
+    unset($d);
+    return $out;
+}
+
+// --------------------------------------------------------------------------
+// The Sunday reminder
+// --------------------------------------------------------------------------
+
+/** Which reminder is due at $now (Lagos time): 'morning', 'noon' or null. Sundays only. */
+function jc_reminder_due(DateTimeImmutable $now): ?string
+{
+    if ($now->format('w') !== '0') {
+        return null;
+    }
+    $time = $now->format('H:i');
+    foreach (JC_REMINDERS as $kind => [$from, $until]) {
+        if ($time >= $from && $time < $until) {
+            return $kind;
+        }
+    }
+    return null;
+}
+
+/**
+ * Who hears the Sunday reminder: the live seats of Junior Church's own
+ * department. IDI owns this module as well, for oversight, so a department
+ * that also owns the 'idi' module is left out unless it is the only owner.
+ *
+ * @return list<int> user ids
+ */
+function jc_reminder_team(PDO $pdo): array
+{
+    if (!perm_ready($pdo)) {
+        return [];
+    }
+    $owners = perm_module_owners($pdo);
+    $mine = array_filter($owners['junior_church'] ?? [], static fn (int $d): bool => $d > 0);
+    $ids = [];
+    foreach (array_diff($mine, $owners['idi'] ?? []) ?: $mine as $dept) {
+        foreach (perm_live_seats($pdo, null, perm_today(), $dept) as $seat) {
+            $ids[$seat['user_id']] = true;
+        }
+    }
+    $ids = array_keys($ids);
+    sort($ids);
+    return $ids;
+}
+
+/**
+ * Reminds the whole Junior Church team to take attendance (owner, 25 Dec 2026):
+ * every Sunday at 09:00, and again at 12:00 only while nothing is recorded for
+ * the day. One bell row each, which push_fanout() turns into a push; the claim
+ * in junior_church_reminders and the rows commit together, so a reminder goes
+ * once however often (or twice at once) this runs. Nothing before the
+ * migration. Called every 5 minutes by cron/automation_tick.php.
+ *
+ * $opts: now (DateTimeImmutable), dry_run (bool), team (list<int>, for tests).
+ * @return array{kind: ?string, sent: int, reason: string}
+ */
+function jc_reminders_run(PDO $pdo, array $opts = []): array
+{
+    $lagos = new DateTimeZone('Africa/Lagos');
+    $now = ($opts['now'] ?? null) instanceof DateTimeImmutable ? $opts['now']->setTimezone($lagos) : new DateTimeImmutable('now', $lagos);
+    $kind = jc_reminder_due($now);
+    $done = static fn (string $reason, int $sent = 0): array => ['kind' => $kind, 'sent' => $sent, 'reason' => $reason];
+    if ($kind === null) {
+        return $done('not due');
+    }
+    if (!jc_columns_ready($pdo, 'junior_church_reminders', ['remind_on', 'kind'])) {
+        return $done('migration pending');
+    }
+    $today = $now->format('Y-m-d');
+    $sent = $pdo->prepare('SELECT 1 FROM junior_church_reminders WHERE remind_on = ? AND kind = ?');
+    $sent->execute([$today, $kind]);
+    if ($sent->fetchColumn()) {
+        return $done('already sent');
+    }
+    $day = jc_day_counts($pdo, [$today])[$today];
+    // Visitors counted but no registered child clocked in: the sheet was left half done.
+    if ($kind === 'noon' && $day['state'] === 'taken' && ($day['children'] > 0 || $day['visitors'] === 0)) {
+        return $done('attendance is taken');
+    }
+    $team = array_values(array_unique(array_map('intval', $opts['team'] ?? jc_reminder_team($pdo))));
+    if (!$team) {
+        return $done('nobody on the team');
+    }
+    if (!empty($opts['dry_run'])) {
+        return $done('dry run', count($team));
+    }
+
+    [$title, $message] = jc_reminder_words($kind, $day['state'] !== 'none');
+    $pdo->beginTransaction();
+    try {
+        $pdo->prepare('INSERT INTO junior_church_reminders (remind_on, kind, people, sent_at) VALUES (?, ?, ?, ?)')
+            ->execute([$today, $kind, count($team), $now->format('Y-m-d H:i:s')]);
+    } catch (PDOException $e) {
+        $pdo->rollBack();
+        if ((string) $e->getCode() === '23000') {
+            return $done('already sent');   // another run claimed it a moment ago
+        }
+        throw $e;
+    }
+    try {
+        $bell = $pdo->prepare("INSERT INTO system_notifications (user_id, title, message, link_url) VALUES (?, ?, ?, '/modules/junior_church/#tab=services')");
+        foreach ($team as $uid) {
+            $bell->execute([$uid, $title, $message]);
+        }
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();   // the claim goes too: the next run tries again
+        throw $e;
+    }
+    return $done('sent', count($team));
+}
+
+/** [title, one line] of a reminder; $logged: today's class is on the list already. */
+function jc_reminder_words(string $kind, bool $logged): array
+{
+    $first = $logged ? '' : 'Log today\'s class, then ';
+    if ($kind === 'noon') {
+        return ['Attendance not taken yet', ucfirst($first . 'clock in the children who came today.')];
+    }
+    return ['Junior Church attendance', ucfirst($first . 'clock the children in as they arrive.')];
 }
 
 /** The last ten digits of a phone number: 0803…, +234 803… and 234803… match. */

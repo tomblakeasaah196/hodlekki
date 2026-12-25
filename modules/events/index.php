@@ -426,24 +426,24 @@ function ev_view_switch(string $kind): string
                 <div class="ui-card__header">
                     <div class="ui-title-row">
                         <h3 class="ui-card__title" id="an-trend-title">Attendance trend</h3>
-                        <?= ui_info('People marked present in each period. Tap a point to see the services in it. The dashed line is the average.', 'About attendance trend') ?>
+                        <?= ui_info('Main church and Junior Church together, in each period. Tap a point to see the services in it. The dashed line is the average.', 'About attendance trend') ?>
                     </div>
                     <span class="ui-meta" id="an-trend-caption"></span>
                 </div>
                 <div class="ui-card__body"><div class="relative h-72"><canvas id="an-trend" role="img" aria-label="Attendance trend chart"></canvas></div></div>
             </section>
             <div class="grid gap-4 lg:grid-cols-2">
-                <?= ev_chart_card('an-gender', 'Gender split', 'Male and female count of everyone marked present in the period, from each person\'s profile.', ev_view_switch('gender')) ?>
-                <?= ev_chart_card('an-status', 'Who attended', 'Attendance by each person\'s status on their profile: Member, Worker, Pastor, 1st to 3rd Timer, Visitor or Non-member.', ev_view_switch('status')) ?>
+                <?= ev_chart_card('an-gender', 'Gender split', 'Male and female count of everyone marked present in main church, from each person\'s profile. Junior Church does not record gender.', ev_view_switch('gender')) ?>
+                <?= ev_chart_card('an-status', 'Who attended', 'Attendance by each person\'s status on their profile: Member, Worker, Pastor, 1st to 3rd Timer, Visitor or Non-member. Junior Church is its own slice.', ev_view_switch('status')) ?>
             </div>
             <div id="an-region-card">
-                <?= ev_chart_card('an-region', 'By region', 'Attendance in the period by each person\'s home region. Unassigned means a profile with no region.', '', 'h-80') ?>
+                <?= ev_chart_card('an-region', 'By region', 'Main church attendance in the period by each person\'s home region. Unassigned means a profile with no region.', '', 'h-80') ?>
             </div>
             <section class="ui-card" aria-labelledby="an-table-title">
                 <div class="ui-card__header ui-card__header--divided">
                     <div class="ui-title-row">
                         <h3 class="ui-card__title" id="an-table-title">Services</h3>
-                        <?= ui_info('Every service in the period. “vs previous” compares each one with the service before it of the same type, even outside the period.', 'About the services table') ?>
+                        <?= ui_info('Every service in the period. “vs previous” compares each one with the service before it of the same type, even outside the period. Attendance is main church and Junior Church together. When Junior Church was not taken at one of the two services, the comparison uses main church only and says so.', 'About the services table') ?>
                     </div>
                     <div class="ui-search w-full sm:w-64">
                         <?= ui_icon('search') ?>
@@ -458,6 +458,7 @@ function ev_view_switch(string $kind): string
                                 <th scope="col" aria-sort="descending"><button type="button" class="inline-flex items-center gap-1" data-action="an.sort" data-col="event_date">Date <span data-an-sort="event_date" aria-hidden="true"></span></button></th>
                                 <th scope="col">Title</th>
                                 <th scope="col"><button type="button" class="inline-flex items-center gap-1" data-action="an.sort" data-col="total">Attendance <span data-an-sort="total" aria-hidden="true"></span></button></th>
+                                <th scope="col" id="an-split-col" hidden>Main / junior</th>
                                 <th scope="col">Male / female</th>
                                 <th scope="col"><button type="button" class="inline-flex items-center gap-1" data-action="an.sort" data-col="first_timers">1st timers <span data-an-sort="first_timers" aria-hidden="true"></span></button></th>
                                 <th scope="col">Workers</th>

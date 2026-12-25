@@ -260,6 +260,8 @@ jobs:
           php tests/embrace_followup_outcome_test.php
           # Junior Church: clock in/out, helpers, Send to Embrace.
           php tests/junior_church_test.php
+          # Main church + Junior Church: one total, and the Sunday reminder.
+          php tests/church_attendance_test.php
 
       - name: Trainings tests (the new HOD Academy)
         run: |

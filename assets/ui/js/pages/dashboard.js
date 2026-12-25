@@ -66,9 +66,12 @@
         // A rising or falling number colours its note and carries an arrow;
         // anything else is a plain caption.
         var moving = card.trend === 'up' || card.trend === 'down';
-        var note = !card.note ? '' : moving
-            ? '<span class="dash-kpi__note"><span class="' + DELTA[trend] + '">' + HOD.icon(DELTA_ICON[trend]) + '<span>' + esc(card.note) + '</span></span></span>'
-            : '<span class="dash-kpi__note">' + esc(card.note) + '</span>';
+        var caption = !card.note ? '' : moving
+            ? '<span class="' + DELTA[trend] + '">' + HOD.icon(DELTA_ICON[trend]) + '<span>' + esc(card.note) + '</span></span>'
+            : '<span>' + esc(card.note) + '</span>';
+        // What the number is made of ("260 main · 52 junior") has its own line above.
+        var split = card.split ? '<span class="basis-full">' + esc(card.split) + '</span>' : '';
+        var note = split || caption ? '<span class="dash-kpi__note gap-y-0.5">' + split + caption + '</span>' : '';
         // Read in this order: what it is, its status, the number, the note.
         return '<span class="dash-kpi__chip">' + HOD.icon(ICONS[card.key] || 'chart-column') + '</span>' +
             '<span class="dash-kpi__title">' + esc(card.title) + '</span>' +
