@@ -49,7 +49,7 @@ return [
     '/assets/ui/js/pages/idi-mobilization.js' => 'd5fd7e1c5bc4',
     '/assets/ui/js/pages/idi.js' => '6e14ed9ed252',
     '/assets/ui/js/pages/integrations.js' => '27e975028856',
-    '/assets/ui/js/pages/junior-church.js' => 'bc0ec01b9284',
+    '/assets/ui/js/pages/junior-church.js' => '204ce6729d3b',
     '/assets/ui/js/pages/library.js' => '6a455160432f',
     '/assets/ui/js/pages/live-radio.js' => 'c11e4265c6bc',
     '/assets/ui/js/pages/login.js' => '207394f50d9c',

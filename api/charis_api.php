@@ -6,6 +6,7 @@ require_once '../includes/db.php';
 require_once '../includes/charis_helpers.php';
 require_once '../includes/assimilation_helpers.php';
 require_once '../includes/couples.php';
+require_once '../includes/junior_church.php';   // the children still attending (birthdays)
 header('Content-Type: application/json');
 
 // 2. Security Check
@@ -158,7 +159,7 @@ try {
                        AND ca.event_type = 'JC_Birthday'
                        AND ca.assignment_year = YEAR(CURDATE()) + (MONTH(jc.dob) < MONTH(CURDATE()))
                       LEFT JOIN users w ON ca.assigned_worker_id = w.id
-                     WHERE jc.dob IS NOT NULL
+                     WHERE jc.dob IS NOT NULL" . jc_attending_sql($pdo, 'jc') . "
                        AND (
                             (MONTH(jc.dob) = MONTH(CURDATE()) AND DAY(jc.dob) >= DAY(CURDATE()))
                             OR MONTH(jc.dob) = MONTH(DATE_ADD(CURDATE(), INTERVAL 1 MONTH))
@@ -416,7 +417,7 @@ try {
                        ca.celebratory_message
                 FROM junior_church_roster jc
                 LEFT JOIN charis_assignments ca ON jc.id = ca.target_user_id AND ca.event_type = 'JC_Birthday' AND ca.assignment_year = YEAR(CURDATE())
-                WHERE MONTH(jc.dob) = ?
+                WHERE MONTH(jc.dob) = ?" . jc_attending_sql($pdo, 'jc') . "
 
                 ORDER BY sort_day ASC, first_name ASC
             ");
