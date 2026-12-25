@@ -7,12 +7,13 @@
 // Access: the 'junior_church' row of Roles & permissions (pastors, and the
 // seats of the department that owns it). View reads; Create logs a class and
 // uploads curriculum; Edit registers or changes a child, edits a class, clocks
-// children in and out, and sends a new guardian to Embrace; Delete removes
-// curriculum. Writes need the CSRF token.
+// children in and out, enters the visitor count, and sends a new guardian to
+// Embrace; Delete removes curriculum. Writes need the CSRF token.
 
 require_once '../includes/db.php';
 require_once '../includes/upload_guard.php';
 require_once '../includes/junior_church.php';
+require_once '../includes/church_attendance.php';
 csrf_require();
 header('Content-Type: application/json');
 
@@ -24,7 +25,7 @@ $user_id = (int) ($_SESSION['user_id'] ?? 0);
 api_require_can('junior_church', 'view');
 $jc_level = ['save_child' => 'edit', 'create_service' => 'create', 'update_service' => 'edit', 'upload_curriculum' => 'create',
     'delete_curriculum' => 'delete', 'mark_attendance' => 'edit', 'mark_all_present' => 'edit',
-    'clock_in' => 'edit', 'clock_out' => 'edit', 'send_guardian' => 'edit'][$action] ?? null;
+    'clock_in' => 'edit', 'clock_out' => 'edit', 'set_visitors' => 'edit', 'send_guardian' => 'edit'][$action] ?? null;
 if ($jc_level !== null) {
     api_require_can('junior_church', $jc_level);
 }
@@ -175,6 +176,7 @@ try {
             $services = $pdo->query("
                 SELECT s.id, s.service_date, s.teacher_id, s.topic, s.master_pages_covered, s.service_file_path, s.media_link, s.notes,
                        " . jc_details_sql($pdo, 's') . ",
+                       " . (jc_visitors_ready($pdo) ? 's.visitor_count' : 'NULL AS visitor_count') . ",
                        u.first_name as teacher_fname, u.last_name as teacher_lname,
                        (SELECT COUNT(*) FROM junior_church_attendance a WHERE a.service_id = s.id AND a.status = 'Present') as kids_present
                 FROM junior_church_services s
@@ -183,8 +185,12 @@ try {
                 LIMIT 20
             ")->fetchAll(PDO::FETCH_ASSOC);
             $helpers = jc_helpers_for($pdo, array_column($services, 'id'));
+            $serviceDays = array_flip(church_service_days($pdo, array_column($services, 'service_date')));
             foreach ($services as &$sv) {
                 $sv['helpers'] = $helpers[(int) $sv['id']] ?? [];
+                // A class counts in the church total through its date (includes/church_attendance.php):
+                // one on a day with no Sunday or Midweek service is usually a wrong date.
+                $sv['on_service_day'] = isset($serviceDays[substr((string) $sv['service_date'], 0, 10)]);
             }
             unset($sv);
 
@@ -198,6 +204,7 @@ try {
                 'services' => $services,
                 'curriculums' => $curriculums,
                 'details_ready' => jc_details_ready($pdo),
+                'today' => date('Y-m-d'),
             ]);
             break;
 
@@ -470,7 +477,36 @@ try {
         // ==========================================
         case 'fetch_attendance':
             $service_id = (int) ($_POST['service_id'] ?? $_GET['service_id'] ?? 0);
-            echo json_encode(['status' => 'success', 'attendance' => jc_sheet($pdo, $service_id), 'clock_ready' => jc_clock_ready($pdo)]);
+            $visitors = null;
+            if (jc_visitors_ready($pdo)) {
+                $v = $pdo->prepare('SELECT visitor_count FROM junior_church_services WHERE id = ?');
+                $v->execute([$service_id]);
+                $visitors = $v->fetchColumn();
+                $visitors = $visitors === null || $visitors === false ? null : (int) $visitors;
+            }
+            echo json_encode(['status' => 'success', 'attendance' => jc_sheet($pdo, $service_id), 'clock_ready' => jc_clock_ready($pdo),
+                'visitors' => $visitors, 'visitors_ready' => jc_visitors_ready($pdo)]);
+            break;
+
+        // Visiting children who are not registered: a number, no names. Empty clears it.
+        case 'set_visitors':
+            $service_id = (int) ($_POST['service_id'] ?? 0);
+            $count = jc_visitor_count($_POST['visitor_count'] ?? '');
+            if ($count === false) {
+                echo json_encode(['status' => 'error', 'field' => 'visitor_count', 'message' => 'Enter a whole number, up to ' . JC_VISITORS_MAX . '.']);
+                exit;
+            }
+            $known = $pdo->prepare('SELECT 1 FROM junior_church_services WHERE id = ?');
+            $known->execute([$service_id]);
+            if (!$known->fetchColumn()) {
+                echo json_encode(['status' => 'error', 'message' => 'That class no longer exists.']);
+                exit;
+            }
+            if (!jc_set_visitors($pdo, $service_id, $count)) {
+                echo json_encode(['status' => 'error', 'message' => 'Not ready yet. Try again in a few minutes.']);
+                exit;
+            }
+            echo json_encode(['status' => 'success', 'visitors' => $count]);
             break;
 
         // Clock in: Present, now, by this teacher. Clock out undoes a mistaken

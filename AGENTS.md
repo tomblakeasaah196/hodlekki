@@ -438,12 +438,45 @@ SAME number the module it summarises shows, asked the same way:
 - **Sunday** = distinct people on the latest `Sunday_Service` day ≤ today:
   `assim_attendance_union_sql()` for people with a record (the helper grew an
   optional `$dates` filter for this) plus QR check-ins with no `user_id`, one
-  per phone. On a Sunday it is today's service, refreshed every minute, with
-  no "vs last week" change until the day is over.
+  per phone, plus Junior Church (next section). On a Sunday it is today's
+  service, refreshed every minute, with no "vs last week" change until the day
+  is over.
 - **Unread Alerts** = `push_unread_count()`, the bell's own count.
 
 `modules/dashboard/index.php` is an older copy of the dashboard that still
 reads the summary's `metrics` keys; keep those keys when changing the API.
+
+## Consolidated attendance: main church + Junior Church (added 2026-12-25)
+
+Junior Church keeps its own register. The owner's rule: ONE combined total
+everywhere a Sunday or Midweek service is counted, with the split beside it.
+Tests: `tests/church_attendance_test.php`.
+
+- **Junior Church's side** (`includes/junior_church.php`): `jc_day_counts()`
+  gives a day's distinct children present + visiting children
+  (`junior_church_services.visitor_count`, a number typed on the attendance
+  sheet; NULL = not entered, 0 = none came). `state` is `none` (no class),
+  `not_taken` (class logged, nothing recorded: missing, never shown as zero)
+  or `taken`.
+- **Joining the two** (`includes/church_attendance.php`): a class belongs to a
+  service by DATE. `church_junior_for_events()` gives a day's children to one
+  service only, so two services on a day never count them twice. The Classes
+  list flags a class on a day with no service.
+- **Like for like**: every change or average goes through
+  `church_compare_on()` (Analytics: `ea_compare()`). When Junior Church was
+  taken at some of the services compared and not at others, the comparison
+  uses main church alone and the screen says "main church". Never compare raw
+  totals.
+- **Counts only.** Children's names, photos and medical notes never leave the
+  Junior Church module. Gender, region, check-in pace and the attendee list
+  stay main church only. Teachers and helpers count through the main register.
+  `modules/event_report` counts QR check-ins only and is not combined.
+- **Sunday reminder**: `jc_reminders_run()`, called by
+  `cron/automation_tick.php`: 09:00 to every live seat of Junior Church's own
+  department (`jc_reminder_team()`; NOT `perm_module_team()`, which adds IDI),
+  and 12:00 only while no child is clocked in. Sent once each
+  (`junior_church_reminders`); the bell row is the push. Try it with
+  `php cron/automation_tick.php --dry-run --at="2026-12-27 09:00"`.
 
 ## Special Events module (added 2026-10)
 

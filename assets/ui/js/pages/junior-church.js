@@ -4,7 +4,7 @@
 // who is not a member yet sent to Embrace), the classes (logged and edited,
 // with the memory verse, passage, helpers and a note for parents) and their
 // attendance sheet (laid out like Events -> Attendance: Clock in, and Clock
-// out to undo a mistake), the curriculum vault, and the presenting view for a
+// out to undo a mistake, and a count of visiting children), the curriculum vault, and the presenting view for a
 // class video, PDF or image. Data from /api/junior_church_api.php through
 // HOD.api. Names, notes, topics and titles go into the page as TEXT (DOM
 // nodes); links are only same-origin uploads, https links and YouTube ids.
@@ -17,8 +17,8 @@
     if (!boot) return;
     var API = boot.api;
 
-    var data = { children: [], teachers: [], parents: [], services: [], curriculums: [], detailsReady: false };
-    var att = { id: null, rows: [], label: '' };
+    var data = { children: [], teachers: [], parents: [], services: [], curriculums: [], detailsReady: false, today: '' };
+    var att = { id: null, rows: [], label: '', visitors: null, saving: null };
     var photo = '';      // a newly cropped photo (data URL) for the child dialog
     var cropper = null;
 
@@ -214,6 +214,24 @@
         return tags;
     }
 
+    function dateOf(s) { return String(s.service_date || '').slice(0, 10); }
+
+    // A class nobody was marked at is "Not taken", never "0 present"; a
+    // visitor count of 0 is an answer, so it counts as taken.
+    function presentBadge(s) {
+        var kids = Number(s.kids_present) || 0;
+        var counted = s.visitor_count !== null && s.visitor_count !== undefined;
+        var wrap = el('div', 'flex flex-wrap items-center gap-1');
+        if (!kids && !counted) {
+            wrap.appendChild(dateOf(s) > data.today ? badge('Upcoming') : badge('Not taken', 'warning'));
+            return wrap;
+        }
+        var visitors = Number(s.visitor_count) || 0;
+        wrap.appendChild(badge(HOD.format.number(kids + visitors) + ' present', 'success'));
+        if (visitors) wrap.appendChild(el('span', 'ui-meta', 'incl. ' + HOD.format.number(visitors) + ' visiting'));
+        return wrap;
+    }
+
     function renderClasses() {
         var body = q('[data-jc-classes]');
         body.textContent = '';
@@ -229,7 +247,11 @@
         data.services.forEach(function (s) {
             var tr = el('tr');
             var d = cell('Date');
-            d.textContent = day(s.service_date);
+            var dw = el('div', 'flex flex-wrap items-center gap-1');
+            dw.appendChild(el('span', '', day(s.service_date)));
+            // Usually a wrong date: its figures join no church total until it is corrected.
+            if (!s.on_service_day && dateOf(s) <= data.today) dw.appendChild(badge('No service that day', 'warning'));
+            d.appendChild(dw);
             tr.appendChild(d);
             var t = cell('Topic');
             t.appendChild(el('span', 'font-semibold', s.topic));
@@ -238,7 +260,7 @@
             who.textContent = name(s.teacher_fname, s.teacher_lname);
             tr.appendChild(who);
             var p = cell('Present');
-            p.appendChild(badge(HOD.format.number(s.kids_present) + ' present', 'success'));
+            p.appendChild(presentBadge(s));
             tr.appendChild(p);
             var r = cell('Resources');
             r.appendChild(resourceBadges(s));
@@ -286,7 +308,8 @@
         row('Date', day(s.service_date, true));
         row('Teacher', name(s.teacher_fname, s.teacher_lname));
         row('Helpers', helperNames(s));
-        row('Present', HOD.format.number(s.kids_present));
+        row('Registered children', HOD.format.number(s.kids_present));
+        if (s.visitor_count !== null && s.visitor_count !== undefined) row('Visiting children', HOD.format.number(s.visitor_count));
         row('Bible passage', s.bible_passage);
         row('Memory verse', s.memory_verse);
         row('Curriculum pages', s.master_pages_covered);
@@ -338,7 +361,7 @@
     function renderAttendance() {
         var pending = att.rows.filter(function (c) { return c.status !== 'Present'; });
         var inside = att.rows.filter(function (c) { return c.status === 'Present'; });
-        q('[data-jc-att-count]').textContent = inside.length + ' of ' + att.rows.length + ' present';
+        q('[data-jc-att-count]').textContent = inside.length + ' of ' + att.rows.length + ' present' + (att.visitors ? ' + ' + att.visitors + ' visiting' : '');
         q('[data-jc-att-pending-count]').textContent = HOD.format.number(pending.length);
         q('[data-jc-att-in-count]').textContent = HOD.format.number(inside.length);
         var lp = q('[data-jc-att-pending]');
@@ -370,9 +393,49 @@
     function loadAttendance() {
         return HOD.api(API, { method: 'GET', action: 'fetch_attendance', data: { service_id: att.id }, quiet: true }).then(function (res) {
             att.rows = res.attendance || [];
+            q('[data-jc-visitors-box]').hidden = !res.visitors_ready;
+            if (!att.saving) showVisitors(res.visitors);
             renderAttendance();
         });
     }
+
+    function showVisitors(n) {
+        att.visitors = n === undefined ? null : n;
+        var field = q('#jc-att-visitors');
+        // Not while someone is typing in it: clocking a child in reloads the sheet.
+        if (field && document.activeElement !== field) field.value = att.visitors === null ? '' : att.visitors;
+        var text = q('[data-jc-visitors-text]');
+        if (text) text.textContent = att.visitors === null ? 'Visiting children not counted.' : HOD.format.number(att.visitors) + ' visiting children';
+    }
+
+    function visitorsError(message) {
+        var field = q('#jc-att-visitors');
+        q('#jc-att-visitors-error').textContent = message || '';
+        if (message) field.setAttribute('aria-invalid', 'true'); else field.removeAttribute('aria-invalid');
+    }
+
+    HOD.actions.on('jc.att.visitors', function (field) {
+        var raw = field.value.trim();
+        // A browser gives '' for "4x" in a number box: that is a typing slip, not "clear it".
+        if ((field.validity && !field.validity.valid) || (raw !== '' && !/^\d+$/.test(raw))) {
+            visitorsError('Enter a whole number, up to ' + field.max + '.');
+            return;
+        }
+        visitorsError('');
+        var n = raw === '' ? null : Number(raw);
+        if (n === att.visitors) return;
+        var id = att.id;
+        // One save at a time, in the order typed, so an older number never lands last.
+        var save = (att.saving || Promise.resolve()).then(function () {
+            return HOD.api(API, { action: 'set_visitors', data: { service_id: id, visitor_count: raw } });
+        }).then(function () {
+            if (att.id === id) { att.visitors = n; renderAttendance(); }
+            HOD.toast(n === null ? 'Visitor count cleared.' : 'Visitor count saved.', { tone: 'success' });
+        }).catch(function (err) {
+            if (att.id === id && err && err.field === 'visitor_count') visitorsError(err.message);
+        }).then(function () { if (att.saving === save) att.saving = null; });
+        att.saving = save;
+    });
 
     function attChild(id) {
         return att.rows.filter(function (x) { return String(x.child_id) === String(id); })[0] || null;
@@ -383,6 +446,9 @@
         if (!s) return;
         att.id = s.id;
         att.rows = [];
+        att.saving = null;
+        showVisitors(null);
+        if (boot.canEdit) visitorsError('');
         att.label = s.topic + ' · ' + day(s.service_date, true);
         q('#jc-att-search').value = '';
         q('[data-jc-att-for]').textContent = att.label + (s.master_pages_covered ? ' · Pages ' + s.master_pages_covered : '');
@@ -435,7 +501,10 @@
     });
 
     var attDialog = document.getElementById('jc-attendance-dialog');
-    if (attDialog) attDialog.addEventListener('ui:dialog-close', function () { if (att.id) load(); });
+    if (attDialog) attDialog.addEventListener('ui:dialog-close', function () {
+        // Closing right after typing the visitor count: the list waits for the save.
+        if (att.id) (att.saving || Promise.resolve()).then(load);
+    });
 
     /* ---------------------------------------------------------- curriculum */
 
@@ -727,7 +796,9 @@
             t.appendChild(new Option(name(s.teacher_fname, s.teacher_lname), s.teacher_id));   // no longer on the team: kept visible
         }
         form.elements.service_id.value = s ? s.id : '';
-        form.elements.service_date.value = s ? String(s.service_date).slice(0, 10) : '';
+        // A new class on a Sunday is almost always today's.
+        var sunday = data.today && new Date(data.today + 'T00:00').getDay() === 0 ? data.today : '';
+        form.elements.service_date.value = s ? dateOf(s) : sunday;
         t.value = s ? String(s.teacher_id) : '';
         form.elements.topic.value = s ? s.topic : '';
         form.elements.bible_passage.value = s ? (s.bible_passage || '') : '';
@@ -802,6 +873,7 @@
             data.services = res.services || [];
             data.curriculums = res.curriculums || [];
             data.detailsReady = !!res.details_ready;
+            data.today = res.today || '';
             q('[data-jc-error]').hidden = true;
             renderChildren();
             renderClasses();

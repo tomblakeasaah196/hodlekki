@@ -130,23 +130,24 @@ try {
                     $detail['summary'] = 'No Sunday service has been recorded yet.';
                 } else {
                     $detail['summary'] = dash_plural($s['total'], 'person', 'people')
-                        . ($s['is_today'] ? ' so far today' : ' on ' . dash_short_date($s['date'])) . ', each counted once'
-                        . ' however many services they attended.';
+                        . ($s['is_today'] ? ' so far today' : ' on ' . dash_short_date($s['date'])) . ', main church and Junior Church together.';
                     $detail['sections'][] = [
                         'heading' => $s['is_today'] ? 'Today' : dash_short_date($s['date']),
                         'rows'    => [
-                            ['label' => 'People with a record', 'value' => $s['members'],
-                             'hint'  => 'Clocked in on the roster or by QR.'],
-                            ['label' => 'Walk-ins without a record', 'value' => $s['guests'],
-                             'hint'  => 'QR check-ins that matched nobody, one per phone number.'],
+                            ['label' => 'Main church', 'value' => $s['church'],
+                             'hint'  => $s['members'] . ' with a record, ' . dash_plural($s['guests'], 'walk-in', 'walk-ins') . ' without'],
+                            ['label' => 'Junior Church', 'value' => $s['junior_state'] === 'taken' ? $s['junior'] : null,
+                             'hint'  => dash_junior_hint($s)],
                         ],
+                        'note'    => 'Everyone counts once, however many services they attended.',
                     ];
                     $recent = [];
                     foreach ($s['history'] as $i => $h) {
                         $next = $s['history'][$i + 1] ?? null;
-                        $hint = $h['members'] . ' with a record, ' . $h['guests'] . ' walk-in' . ($h['guests'] === 1 ? '' : 's');
+                        $hint = dash_sunday_split($h + ['is_today' => $h['date'] === $today]);
                         if ($next !== null && !($i === 0 && $s['is_today'])) {
-                            $hint .= ' · ' . dash_signed($h['total'] - $next['total']) . ' on the Sunday before';
+                            $on = church_compare_on([$h, $next]);
+                            $hint .= ' · ' . dash_signed($h[$on] - $next[$on]) . ($on === 'church' ? ' in main church' : '') . ' on the Sunday before';
                         }
                         $recent[] = [
                             'label' => dash_short_date($h['date']) . ($h['date'] === $today ? ' (so far)' : ''),
@@ -257,7 +258,8 @@ try {
             $sundayTrend = null;
         } else {
             $sundayNote = dash_short_date($sunday['date'])
-                . ($sunday['change'] !== null ? ' · ' . dash_signed($sunday['change']) . ' vs ' . dash_short_date($sunday['previous']['date']) : '');
+                . ($sunday['change'] !== null ? ' · ' . dash_signed($sunday['change']) . ($sunday['change_on'] === 'church' ? ' main' : '')
+                    . ' vs ' . dash_short_date($sunday['previous']['date']) : '');
             $sundayTrend = $sunday['change'] === null ? null : ($sunday['change'] > 0 ? 'up' : ($sunday['change'] < 0 ? 'down' : 'flat'));
         }
 
@@ -274,6 +276,7 @@ try {
              'note' => $qa['oldest'] ? 'Oldest from ' . dash_short_date((string) $qa['oldest']) : 'All answered',
              'needs' => $qa['total'] > 0],
             ['key' => 'sunday', 'title' => $sunday['is_today'] ? "Today's Service" : 'Last Sunday', 'value' => $sunday['total'],
+             'split' => $sunday['date'] === null ? null : dash_sunday_split($sunday),
              'note' => $sundayNote, 'trend' => $sundayTrend],
         ];
         // The SMS wallet, for whoever may open SMS Studio; it links there.

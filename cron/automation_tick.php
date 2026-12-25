@@ -11,7 +11,8 @@
  * week/streak). Emails go to the outbox (cron/email_worker.php sends them);
  * texts go to SMS Studio's queue (cron/sms_queue_worker.php sends them).
  * Everything lives in includes/campaigns/automation.php. After it, Our sermons'
- * AI drafts one sermon's summary (includes/our_sermons/ai.php).
+ * AI drafts one sermon's summary (includes/our_sermons/ai.php). It also sends
+ * Junior Church its Sunday reminder to take attendance (jc_reminders_run()).
  *
  * Crontab:
  *     0,5,10,15,20,25,30,35,40,45,50,55 * * * * /usr/local/bin/ea-php83 /home/smartqaq/public_html/hodlekki/cron/automation_tick.php >> /home/smartqaq/logs/hod-email.log 2>&1
@@ -103,6 +104,19 @@ if (function_exists('training_live_tick') && !$dry) {
     } catch (Throwable $e) {
         error_log('[trainings] live guests: ' . $e->getMessage());
     }
+}
+
+// Junior Church's Sunday reminder to take attendance (includes/junior_church.php, owner 25 Dec 2026): 09:00 to
+// the whole team, 12:00 only while nothing is recorded. Its own try, so a problem there never stops the
+// automation below. No new cron line.
+try {
+    require_once __DIR__ . '/../includes/junior_church.php';
+    $jc = jc_reminders_run($pdo, array_filter(['now' => $at, 'dry_run' => $dry]));
+    if ($jc['sent'] > 0) {
+        $line('junior church: ' . $jc['kind'] . ' reminder ' . ($dry ? 'would go' : 'sent') . ' to ' . $jc['sent']);
+    }
+} catch (Throwable $e) {
+    error_log('[junior_church] reminder: ' . $e->getMessage());
 }
 
 // Our sermons (includes/our_sermons/feeds.php): each RSS feed Envision pasted is read every 15 minutes on this

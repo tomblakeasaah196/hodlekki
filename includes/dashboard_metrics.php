@@ -18,11 +18,14 @@
 //                 the QR check-in could not match to anyone. It used to count
 //                 roster rows over a 7-day window, which on a Sunday added two
 //                 Sundays together and never saw a QR-only first timer.
+//                 Plus Junior Church, from its own register (owner, 25 Dec
+//                 2026: one combined total, includes/church_attendance.php).
 //
 // Portable SQL (tests/dashboard_metrics_test.php runs it on SQLite). Dates come
 // in from PHP as 'Y-m-d', so nothing depends on the database's CURDATE().
 
 require_once __DIR__ . '/embrace_helpers.php';
+require_once __DIR__ . '/church_attendance.php';
 
 const DASH_SUNDAY_CATEGORY = 'Sunday_Service';
 
@@ -308,13 +311,16 @@ function dash_sunday_dates(PDO $pdo, string $today, int $limit = DASH_SUNDAY_HIS
  *   members  everyone with a record, through assim_attendance_union_sql() —
  *            one per person per day however many services or tables saw them;
  *   guests   QR check-ins nobody could match to a record (most real first
- *            timers), one per phone number, and one per check-in with none.
+ *            timers), one per phone number, and one per check-in with none;
+ *   church   the two together: main church;
+ *   junior   Junior Church (jc_day_counts()), with its state and its split;
+ *   total    main church + Junior Church, the headline.
  */
 function dash_sunday_counts(PDO $pdo, array $dates): array
 {
     $out = [];
     foreach ($dates as $date) {
-        $out[$date] = ['members' => 0, 'guests' => 0, 'total' => 0];
+        $out[$date] = ['members' => 0, 'guests' => 0];
     }
     if (!$out) {
         return [];
@@ -349,8 +355,15 @@ function dash_sunday_counts(PDO $pdo, array $dates): array
         }
     }
 
-    foreach ($out as &$count) {
-        $count['total'] = $count['members'] + $count['guests'];
+    $junior = jc_day_counts($pdo, array_keys($out));
+    foreach ($out as $day => &$count) {
+        $jc = $junior[$day] ?? JC_DAY_NONE;
+        $count['church'] = $count['members'] + $count['guests'];
+        $count['junior'] = $jc['total'];
+        $count['junior_state'] = $jc['state'];
+        $count['junior_children'] = $jc['children'];
+        $count['junior_visitors'] = $jc['visitors'];
+        $count['total'] = $count['church'] + $count['junior'];
     }
     unset($count);
     return $out;
@@ -360,7 +373,9 @@ function dash_sunday_counts(PDO $pdo, array $dates): array
  * The Sunday card. On a Sunday it is today's service, counting up as people
  * arrive; any other day it is the latest Sunday. The change against the
  * Sunday before is only given once a service is over: half-way through the
- * morning, "-300 on last week" says nothing.
+ * morning, "-300 on last week" says nothing. When only one of the two Sundays
+ * has Junior Church figures, the change is on main church alone
+ * (change_on = 'church').
  */
 function dash_sunday(PDO $pdo, string $today): array
 {
@@ -375,6 +390,7 @@ function dash_sunday(PDO $pdo, string $today): array
     $latest   = $history[0] ?? null;
     $previous = $history[1] ?? null;
     $isToday  = $latest !== null && $latest['date'] === $today;
+    $changeOn = $latest !== null && $previous !== null ? church_compare_on([$latest, $previous]) : 'total';
 
     return [
         'date'     => $latest['date'] ?? null,
@@ -382,12 +398,36 @@ function dash_sunday(PDO $pdo, string $today): array
         'total'    => $latest['total'] ?? 0,
         'members'  => $latest['members'] ?? 0,
         'guests'   => $latest['guests'] ?? 0,
+        'church'   => $latest['church'] ?? 0,
+        'junior'   => $latest['junior'] ?? 0,
+        'junior_state'    => $latest['junior_state'] ?? 'none',
+        'junior_children' => $latest['junior_children'] ?? 0,
+        'junior_visitors' => $latest['junior_visitors'] ?? 0,
         'previous' => $previous,
         'change'   => ($latest !== null && $previous !== null && !$isToday)
-            ? $latest['total'] - $previous['total']
+            ? $latest[$changeOn] - $previous[$changeOn]
             : null,
+        'change_on' => $changeOn,
         'history'  => $history,
     ];
+}
+
+/** The split under the Sunday card's total: "260 main · 52 junior", or that Junior Church is missing. */
+function dash_sunday_split(array $s): string
+{
+    if ($s['junior_state'] === 'taken') {
+        return number_format($s['church']) . ' main · ' . number_format($s['junior']) . ' junior';
+    }
+    return $s['junior_state'] === 'not_taken' ? 'Junior Church not taken' . (!empty($s['is_today']) ? ' yet' : '') : 'Main church only';
+}
+
+/** One line on Junior Church's figure, for the details: "48 registered, 4 visiting". */
+function dash_junior_hint(array $s): string
+{
+    if ($s['junior_state'] !== 'taken') {
+        return $s['junior_state'] === 'not_taken' ? 'The class is logged, but its attendance is not taken.' : 'No class was logged for this day.';
+    }
+    return $s['junior_children'] . ' registered' . ($s['junior_visitors'] > 0 ? ', ' . $s['junior_visitors'] . ' visiting' : '');
 }
 
 /**

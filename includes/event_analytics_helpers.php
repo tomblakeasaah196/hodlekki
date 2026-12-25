@@ -19,6 +19,12 @@
 //                      marked present.
 //   - `regions`     : human region names.
 //
+// Junior Church keeps its own register (owner, 25 Dec 2026: one combined
+// total). Each service's `total` is main church (`church`) + Junior Church
+// (`junior`, from includes/church_attendance.php). Gender, region and the
+// attendee list stay main church only: Junior Church records no gender, and
+// children's names never leave its module.
+//
 // Sunday/Midweek services NEVER use event_registrations — this file never
 // touches that table.
 //
@@ -28,8 +34,9 @@
 // ============================================================================
 
 require_once __DIR__ . '/status_ladder.php';
+require_once __DIR__ . '/church_attendance.php';
 
-const EA_CATEGORIES = ['Sunday_Service', 'Midweek_Service'];
+const EA_CATEGORIES = CHURCH_SERVICE_CATEGORIES;
 
 const EA_CATEGORY_LABELS = [
     'Sunday_Service'  => 'Sunday Service',
@@ -37,8 +44,9 @@ const EA_CATEGORY_LABELS = [
 ];
 
 // Canonical spiritual_status vocabulary (matches includes/assimilation_helpers.php)
-// plus one bucket for attendees we truly could not match to a profile.
-const EA_STATUS_ORDER = ['Member', 'Worker', 'Pastor', '1st_Timer', '2nd_Timer', '3rd_Timer', 'Visitor', 'Non_Member', 'Unspecified', 'Not_On_File'];
+// plus one bucket for attendees we truly could not match to a profile and one
+// for Junior Church, so "Who attended" adds up to the combined total.
+const EA_STATUS_ORDER = ['Member', 'Worker', 'Pastor', '1st_Timer', '2nd_Timer', '3rd_Timer', 'Visitor', 'Non_Member', 'Unspecified', 'Not_On_File', 'Junior_Church'];
 
 const EA_STATUS_LABELS = [
     'Member'      => 'Member',
@@ -51,6 +59,7 @@ const EA_STATUS_LABELS = [
     'Non_Member'  => 'Non-Member',
     'Unspecified' => 'Unspecified',
     'Not_On_File' => 'Not On File',
+    'Junior_Church' => 'Junior Church',
 ];
 
 const EA_STATUS_COLORS = [
@@ -64,6 +73,7 @@ const EA_STATUS_COLORS = [
     'Non_Member'  => '#06B6D4',
     'Unspecified' => '#9CA3AF',
     'Not_On_File' => '#4B5563',
+    'Junior_Church' => '#EC4899',
 ];
 
 function ea_table_exists(PDO $pdo, string $table): bool {
@@ -150,13 +160,14 @@ function ea_fetch_trailing_events(PDO $pdo, string $category, string $onOrBefore
  * The core aggregate: for a set of event IDs, return per-event totals broken
  * down by gender / spiritual_status / region, plus grand totals across all of
  * them. Single pass over one UNIONed result set — safe for a few hundred
- * events at once.
+ * events at once. Per event: `church` (main church), `junior` (the
+ * jc_day_counts() row) and `total`, the two together.
  */
 function ea_bulk_attendance_stats(PDO $pdo, array $eventIds): array {
     $per = [];
     foreach ($eventIds as $eid) {
         $per[$eid] = [
-            'total' => 0, 'male' => 0, 'female' => 0, 'unknown_gender' => 0,
+            'total' => 0, 'church' => 0, 'junior' => JC_DAY_NONE, 'male' => 0, 'female' => 0, 'unknown_gender' => 0,
             'status' => array_fill_keys(EA_STATUS_ORDER, 0),
             'region' => [], // region_name => count ('Unassigned' for matched users with no region)
             'user_ids' => [],
@@ -238,7 +249,18 @@ function ea_bulk_attendance_stats(PDO $pdo, array $eventIds): array {
         }
     }
 
-    foreach ($per as &$p) { unset($p['user_ids']); arsort($p['region']); }
+    // Everything above is main church; Junior Church joins the total here.
+    $junior = church_junior_for_events($pdo, $eventIds);
+    foreach ($per as $eid => &$p) {
+        unset($p['user_ids']);
+        arsort($p['region']);
+        $p['church'] = $p['total'];
+        $p['junior'] = $junior[$eid] ?? JC_DAY_NONE;
+        $p['total'] = $p['church'] + $p['junior']['total'];
+        $p['status']['Junior_Church'] = $p['junior']['total'];
+        $statusTotals['Junior_Church'] += $p['junior']['total'];
+    }
+    unset($p);
     arsort($regionTotals);
 
     return ['per_event' => $per, 'gender' => $genderTotals, 'status' => $statusTotals, 'region' => $regionTotals];
@@ -346,6 +368,23 @@ function ea_bucket_label(string $key, string $granularity): string {
     if ($granularity === 'week') return 'Wk of ' . date('M j', strtotime($key));
     $parts = explode('#', $key);
     return date('M j, Y', strtotime($parts[0]));
+}
+
+/** A service as church_compare_on() reads it, from an ea_bulk_attendance_stats() event. */
+function ea_basis_row(array $stats): array {
+    return ['church' => (int) $stats['church'], 'total' => (int) $stats['total'], 'junior_state' => $stats['junior']['state']];
+}
+
+/**
+ * The average of $b against the average of $a, both lists of ea_basis_row():
+ * ['pct' => ?float, 'from' => ?float, 'on' => 'total'|'church'], where 'from'
+ * is $a's average on the same basis.
+ */
+function ea_compare(array $a, array $b): array {
+    $on = church_compare_on(array_merge($a, $b));
+    $avg = static fn (array $rows): ?float => $rows ? array_sum(array_column($rows, $on)) / count($rows) : null;
+    [$from, $to] = [$avg($a), $avg($b)];
+    return ['pct' => $from === null || $to === null ? null : ea_pct_change($from, $to), 'from' => $from, 'on' => $on];
 }
 
 function ea_pct_change(float $from, float $to): ?float {

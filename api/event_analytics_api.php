@@ -3,6 +3,9 @@
 // Read-only analytics backend for the Events & Attendance > Analytics tab.
 // Scope: Sunday_Service and Midweek_Service ONLY. Never touches
 // event_registrations — these two service types never use registration.
+// Every total is main church + Junior Church (includes/church_attendance.php);
+// "church" and "junior" beside it are the split. A comparison falls back to
+// main church alone when Junior Church was not taken on both sides ("_on").
 
 require_once '../includes/db.php';
 require_once '../includes/event_analytics_helpers.php';
@@ -33,17 +36,18 @@ function ea_summarize_events(PDO $pdo, array $events, string $category): array {
     if ($events) {
         $prevBeforeFirst = ea_fetch_previous_event($pdo, $category, date('Y-m-d', strtotime($events[0]['event_date'])), (int)$events[0]['id']);
     }
-    $prevTotal = null;
+    $prev = null; // an ea_basis_row()
     if ($prevBeforeFirst) {
         $s = ea_bulk_attendance_stats($pdo, [(int)$prevBeforeFirst['id']]);
-        $prevTotal = $s['per_event'][$prevBeforeFirst['id']]['total'] ?? null;
+        $prev = ea_basis_row($s['per_event'][(int)$prevBeforeFirst['id']]);
     }
 
     $out = [];
     foreach ($events as $ev) {
         $eid = (int)$ev['id'];
-        $s = $per[$eid] ?? ['total'=>0,'male'=>0,'female'=>0,'unknown_gender'=>0,'status'=>array_fill_keys(EA_STATUS_ORDER,0),'region'=>[]];
-        $delta = $prevTotal !== null ? ea_pct_change((float)$prevTotal, (float)$s['total']) : null;
+        $s = $per[$eid];
+        $basis = ea_basis_row($s);
+        $cmp = ea_compare($prev !== null ? [$prev] : [], [$basis]);
         $ministers = [];
         if (!empty($ev['ministers'])) { $d = json_decode($ev['ministers'], true); if (is_array($d)) $ministers = $d; }
 
@@ -55,6 +59,9 @@ function ea_summarize_events(PDO $pdo, array $events, string $category): array {
             'location' => $ev['location'],
             'is_closed' => (int)$ev['is_closed'],
             'total' => (int)$s['total'],
+            'church' => (int)$s['church'],
+            'junior' => (int)$s['junior']['total'],
+            'junior_state' => $s['junior']['state'],
             'male' => (int)$s['male'],
             'female' => (int)$s['female'],
             'unknown_gender' => (int)$s['unknown_gender'],
@@ -62,11 +69,12 @@ function ea_summarize_events(PDO $pdo, array $events, string $category): array {
             'region' => $s['region'],
             'first_timers' => (int)($s['status']['1st_Timer'] ?? 0),
             'workers' => (int)(($s['status']['Worker'] ?? 0) + ($s['status']['Pastor'] ?? 0)),
-            'vs_previous' => $delta,
-            'prev_total' => $prevTotal,
+            'vs_previous' => $cmp['pct'],
+            'vs_previous_on' => $cmp['on'],
+            'prev_total' => $prev['total'] ?? null,
             'ministers' => $ministers,
         ];
-        $prevTotal = $s['total'];
+        $prev = $basis;
     }
     return $out;
 }
@@ -78,13 +86,15 @@ function ea_build_trend(array $summaries, string $granularity): array {
         if (!isset($buckets[$key])) {
             $buckets[$key] = [
                 'key' => $key, 'label' => ea_bucket_label($key, $granularity),
-                'total' => 0, 'male' => 0, 'female' => 0, 'events' => 0,
+                'total' => 0, 'church' => 0, 'junior' => 0, 'male' => 0, 'female' => 0, 'events' => 0,
                 'status' => array_fill_keys(EA_STATUS_ORDER, 0),
                 'event_ids' => [], 'start_date' => $s['event_date'], 'end_date' => $s['event_date'],
             ];
         }
         $b = &$buckets[$key];
         $b['total'] += $s['total'];
+        $b['church'] += $s['church'];
+        $b['junior'] += $s['junior'];
         $b['male'] += $s['male'];
         $b['female'] += $s['female'];
         $b['events']++;
@@ -103,6 +113,7 @@ function ea_kpis(array $summaries, string $category, PDO $pdo, string $rangeStar
     if ($n === 0) {
         return [
             'services_count' => 0, 'total_attendance' => 0, 'avg_attendance' => 0,
+            'church_total' => 0, 'junior_total' => 0, 'junior_not_taken' => 0,
             'avg_vs_baseline' => null, 'growth_pct' => null,
             'peak' => null, 'lowest' => null,
             'first_timers_total' => 0, 'first_timer_rate' => 0,
@@ -110,18 +121,14 @@ function ea_kpis(array $summaries, string $category, PDO $pdo, string $rangeStar
         ];
     }
     $total = array_sum(array_column($summaries, 'total'));
+    $church = array_sum(array_column($summaries, 'church'));
     $avg = round($total / $n, 1);
 
     // Growth: first half vs second half of the selected range.
     $half = (int)floor($n / 2);
-    $growth = null;
-    if ($half > 0) {
-        $firstHalf = array_slice($summaries, 0, $half);
-        $secondHalf = array_slice($summaries, $n - $half, $half);
-        $fSum = array_sum(array_column($firstHalf, 'total'));
-        $sSum = array_sum(array_column($secondHalf, 'total'));
-        $growth = ea_pct_change((float)$fSum, (float)$sSum);
-    }
+    $growth = $half > 0
+        ? ea_compare(array_slice($summaries, 0, $half), array_slice($summaries, $n - $half, $half))
+        : ['pct' => null, 'on' => 'total'];
 
     // Baseline: trailing 12 same-category events ending right before the range.
     $baselineEvents = ea_fetch_trailing_events($pdo, $category, $rangeStart, 12);
@@ -129,13 +136,11 @@ function ea_kpis(array $summaries, string $category, PDO $pdo, string $rangeStar
     // exclude anything that's actually inside the current range already
     $inRangeIds = array_column($summaries, 'id');
     $baselineIds = array_values(array_diff($baselineIds, $inRangeIds));
-    $baselineAvg = null;
+    $usual = ['pct' => null, 'from' => null, 'on' => 'total'];
     if ($baselineIds) {
         $bs = ea_bulk_attendance_stats($pdo, $baselineIds);
-        $vals = array_map(fn($e) => $bs['per_event'][$e]['total'] ?? 0, $baselineIds);
-        $baselineAvg = count($vals) ? array_sum($vals) / count($vals) : null;
+        $usual = ea_compare(array_map('ea_basis_row', array_values($bs['per_event'])), $summaries);
     }
-    $avgVsBaseline = ($baselineAvg !== null) ? ea_pct_change($baselineAvg, $avg) : null;
 
     $peak = null; $lowest = null;
     foreach ($summaries as $s) {
@@ -153,13 +158,19 @@ function ea_kpis(array $summaries, string $category, PDO $pdo, string $rangeStar
         'services_count' => $n,
         'total_attendance' => $total,
         'avg_attendance' => $avg,
-        'avg_vs_baseline' => $avgVsBaseline,
-        'baseline_avg' => $baselineAvg !== null ? round($baselineAvg, 1) : null,
-        'growth_pct' => $growth,
+        'church_total' => $church,
+        'junior_total' => $total - $church,
+        // Classes logged whose attendance was never taken: missing, not zero.
+        'junior_not_taken' => count(array_filter($summaries, fn($s) => $s['junior_state'] === 'not_taken')),
+        'avg_vs_baseline' => $usual['pct'],
+        'baseline_avg' => $usual['from'] !== null ? round($usual['from'], 1) : null,
+        'baseline_on' => $usual['on'],
+        'growth_pct' => $growth['pct'],
+        'growth_on' => $growth['on'],
         'peak' => $peak ? ['id'=>$peak['id'],'title'=>$peak['title'],'date'=>$peak['event_date'],'total'=>$peak['total']] : null,
         'lowest' => $lowest ? ['id'=>$lowest['id'],'title'=>$lowest['title'],'date'=>$lowest['event_date'],'total'=>$lowest['total']] : null,
         'first_timers_total' => $firstTimers,
-        'first_timer_rate' => $total > 0 ? round($firstTimers / $total * 100, 1) : 0,
+        'first_timer_rate' => $church > 0 ? round($firstTimers / $church * 100, 1) : 0, // of main church: children carry no status
         'workers_total' => $workers,
         'male_pct' => $genderKnown > 0 ? round($male / $genderKnown * 100, 1) : 0,
         'female_pct' => $genderKnown > 0 ? round($female / $genderKnown * 100, 1) : 0,
@@ -245,11 +256,12 @@ try {
             $s = $stats['per_event'][$eventId];
 
             $prev = ea_fetch_previous_event($pdo, $category, date('Y-m-d', strtotime($event['event_date'])), $eventId);
-            $prevTotal = null; $prevDelta = null;
+            $basis = ea_basis_row($s);
+            $prevTotal = null; $prevCmp = null;
             if ($prev) {
                 $ps = ea_bulk_attendance_stats($pdo, [(int)$prev['id']]);
-                $prevTotal = $ps['per_event'][$prev['id']]['total'] ?? 0;
-                $prevDelta = ea_pct_change((float)$prevTotal, (float)$s['total']);
+                $prevCmp = ea_compare([ea_basis_row($ps['per_event'][(int)$prev['id']])], [$basis]);
+                $prevTotal = (int)$prevCmp['from']; // main church alone when that is what is compared
             }
 
             // Sparkline: last 8 occurrences of this category, including this one.
@@ -263,12 +275,10 @@ try {
 
             // Baseline average (trailing 12, excluding this one).
             $baselineEvents = ea_fetch_trailing_events($pdo, $category, date('Y-m-d', strtotime($event['event_date'])), 12, $eventId);
-            $baselineAvg = null;
+            $usual = ['pct' => null, 'from' => null, 'on' => 'total'];
             if ($baselineEvents) {
-                $bIds = array_map(fn($e)=>(int)$e['id'], $baselineEvents);
-                $bs = ea_bulk_attendance_stats($pdo, $bIds);
-                $vals = array_map(fn($e) => $bs['per_event'][$e]['total'] ?? 0, $bIds);
-                $baselineAvg = count($vals) ? round(array_sum($vals)/count($vals), 1) : null;
+                $bs = ea_bulk_attendance_stats($pdo, array_map(fn($e)=>(int)$e['id'], $baselineEvents));
+                $usual = ea_compare(array_map('ea_basis_row', array_values($bs['per_event'])), [$basis]);
             }
 
             $pace = ea_checkin_pace($pdo, $eventId);
@@ -285,12 +295,15 @@ try {
                     'ministers' => $ministers, 'report_notes' => $event['report_notes'], 'is_closed' => (int)$event['is_closed'],
                 ],
                 'stats' => [
-                    'total' => (int)$s['total'], 'male' => (int)$s['male'], 'female' => (int)$s['female'],
+                    'total' => (int)$s['total'], 'church' => (int)$s['church'], 'junior' => $s['junior'],
+                    'male' => (int)$s['male'], 'female' => (int)$s['female'],
                     'unknown_gender' => (int)$s['unknown_gender'], 'status' => $s['status'], 'region' => $s['region'],
                     'first_timers' => (int)($s['status']['1st_Timer'] ?? 0), 'workers' => (int)(($s['status']['Worker'] ?? 0)+($s['status']['Pastor'] ?? 0)),
                 ],
-                'previous' => $prev ? ['id'=>(int)$prev['id'],'title'=>$prev['title'],'date'=>$prev['event_date'],'total'=>$prevTotal,'delta_pct'=>$prevDelta] : null,
-                'baseline_avg' => $baselineAvg,
+                'previous' => $prev ? ['id'=>(int)$prev['id'],'title'=>$prev['title'],'date'=>$prev['event_date'],'total'=>$prevTotal,'delta_pct'=>$prevCmp['pct'],'on'=>$prevCmp['on']] : null,
+                'baseline_avg' => $usual['from'] !== null ? round($usual['from'], 1) : null,
+                'baseline_pct' => $usual['pct'],
+                'baseline_on' => $usual['on'],
                 'sparkline' => $sparkline,
                 'pace' => $pace,
                 'roster' => $roster,
@@ -318,6 +331,7 @@ try {
                 $summaries = ea_summarize_events($pdo, $events, $category);
                 $n = count($summaries);
                 $total = array_sum(array_column($summaries, 'total'));
+                $church = array_sum(array_column($summaries, 'church'));
                 $male = array_sum(array_column($summaries, 'male'));
                 $female = array_sum(array_column($summaries, 'female'));
                 $ft = array_sum(array_column($summaries, 'first_timers'));
@@ -325,6 +339,7 @@ try {
                 return [
                     'label_start' => $start, 'label_end' => $end,
                     'services_count' => $n, 'total_attendance' => $total,
+                    'church' => $church, 'junior' => $total - $church,
                     'avg_attendance' => $n > 0 ? round($total / $n, 1) : 0,
                     'male' => $male, 'female' => $female,
                     'first_timers' => $ft, 'workers' => $wk,
@@ -339,14 +354,21 @@ try {
                 return ea_pct_change((float)$from, (float)$to);
             };
 
+            // Main church alone when Junior Church was missing on some services.
+            $cmp = ea_compare($A['events'], $B['events']);
+            $sum = fn($side) => array_sum(array_column($side['events'], $cmp['on']));
+
             echo json_encode([
                 'status' => 'success',
                 'category' => $category,
                 'category_label' => EA_CATEGORY_LABELS[$category],
                 'a' => $A, 'b' => $B,
+                'compared_on' => $cmp['on'],
                 'deltas' => [
-                    'total_attendance' => $delta($A['total_attendance'], $B['total_attendance']),
-                    'avg_attendance' => $delta($A['avg_attendance'], $B['avg_attendance']),
+                    'total_attendance' => $delta($sum($A), $sum($B)),
+                    'avg_attendance' => $A['services_count'] && $B['services_count'] ? $cmp['pct'] : $delta($A['avg_attendance'], $B['avg_attendance']),
+                    'church' => $delta($A['church'], $B['church']),
+                    'junior' => $delta($A['junior'], $B['junior']),
                     'first_timers' => $delta($A['first_timers'], $B['first_timers']),
                     'workers' => $delta($A['workers'], $B['workers']),
                     'services_count' => $delta($A['services_count'], $B['services_count']),

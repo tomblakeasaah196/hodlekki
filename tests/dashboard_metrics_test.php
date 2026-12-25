@@ -247,7 +247,8 @@ same('Sunday service days on or before a date, newest first',
     ['2026-10-18', '2026-10-11', '2026-10-04'], dash_sunday_dates($pdo, '2026-10-22'));
 same('counts per day',
     ['2026-10-18' => ['members' => 2, 'guests' => 3, 'total' => 5], '2026-10-11' => ['members' => 3, 'guests' => 0, 'total' => 3]],
-    dash_sunday_counts($pdo, ['2026-10-18', '2026-10-11']));
+    array_map(static fn (array $c): array => array_intersect_key($c, ['members' => 1, 'guests' => 1, 'total' => 1]),
+        dash_sunday_counts($pdo, ['2026-10-18', '2026-10-11'])));
 
 $thu = dash_sunday($pdo, '2026-10-22');
 same('a Thursday shows the latest Sunday', '2026-10-18', $thu['date']);

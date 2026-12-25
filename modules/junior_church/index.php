@@ -11,8 +11,9 @@
  *
  * Access: Roles & permissions, module "junior_church". View opens the page;
  * Create logs a class and uploads curriculum; Edit registers or changes a
- * child, edits a class, clocks children in and out and sends a new guardian
- * to Embrace; Delete removes curriculum. The API checks each again.
+ * child, edits a class, clocks children in and out, enters the count of
+ * visiting children and sends a new guardian to Embrace; Delete removes
+ * curriculum. The API checks each again.
  * Shared logic: includes/junior_church.php.
  */
 $ui = [
@@ -25,6 +26,7 @@ $ui = [
 ];
 require_once '../../includes/header.php';
 require_can('junior_church');
+require_once '../../includes/junior_church.php';
 
 $canEdit = can('junior_church', 'edit');
 $canCreate = can('junior_church', 'create');
@@ -48,7 +50,9 @@ if ($canEdit) {
         'description' => 'Children, Sunday classes and the curriculum.',
         'info' => 'Each child is linked to one or two guardians from the member list, so a teacher can call or WhatsApp a parent from the card. '
             . 'A guardian who is not a member yet is sent to Embrace from the child form. A red alert marks medical notes. '
-            . 'Each class has an attendance sheet: clock a child in when they arrive; Clock out only undoes a mistake.',
+            . 'Each class has an attendance sheet: clock a child in when they arrive; Clock out only undoes a mistake. '
+            . 'The figures join main church in the church total for that day, so log the class on the right date. '
+            . 'The team is reminded at 9am every Sunday, and at noon if attendance is not taken.',
         'actions' => $actions,
     ]) ?>
 
@@ -210,6 +214,15 @@ if ($canEdit) {
         <p class="font-semibold ui-toolbar__grow" data-jc-att-count aria-live="polite"></p>
 <?php if ($canEdit): ?>
         <?= ui_button('All present', ['size' => 'sm', 'icon' => 'check', 'attrs' => ['data-action' => 'jc.att.all']]) ?>
+<?php endif; ?>
+    </div>
+    <div class="my-3" data-jc-visitors-box hidden>
+<?php if ($canEdit): ?>
+        <?= ui_field('number', ['name' => 'visitor_count', 'id' => 'jc-att-visitors', 'label' => 'Visiting children', 'optional' => true, 'inputmode' => 'numeric', 'placeholder' => '0',
+            'info' => 'Children here today who are not registered. No names needed. They count in Junior Church and in the church total. It saves by itself; empty means you did not count them.',
+            'attrs' => ['min' => 0, 'max' => JC_VISITORS_MAX, 'step' => 1, 'data-action-change' => 'jc.att.visitors']]) ?>
+<?php else: ?>
+        <p class="ui-meta" data-jc-visitors-text></p>
 <?php endif; ?>
     </div>
     <div class="ui-search">
