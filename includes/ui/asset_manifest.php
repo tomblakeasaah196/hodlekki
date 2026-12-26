@@ -23,7 +23,7 @@ return [
     '/assets/ui/js/pages/automation.js' => '1b35aabd9762',
     '/assets/ui/js/pages/campaigns.js' => '88b384f560eb',
     '/assets/ui/js/pages/change-password.js' => '9633ec2ee9f4',
-    '/assets/ui/js/pages/charis-ops.js' => '4071d7b14c0e',
+    '/assets/ui/js/pages/charis-ops.js' => 'd88d4bc7b539',
     '/assets/ui/js/pages/charis.js' => '302ec37c3508',
     '/assets/ui/js/pages/checkin-monitor.js' => '8240cafc0e63',
     '/assets/ui/js/pages/checkin-qr.js' => '3db237a7dabc',

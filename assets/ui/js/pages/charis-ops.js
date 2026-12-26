@@ -466,7 +466,7 @@
         grid.innerHTML = recap.map(function (v) {
             return '<figure class="relative aspect-[9/16] overflow-hidden rounded-ui bg-ink">'
                 + '<img class="h-full w-full object-cover" src="' + esc(portraitOf(v)) + '" alt="' + esc(C.celebrant(v)) + '" loading="lazy">'
-                + '<button type="button" class="ui-btn ui-btn--secondary ui-btn--sm ui-btn--icon absolute right-2 top-2" data-action="charis.portrait" data-ref="' + esc(v.ref) + '" aria-label="Edit the portrait of ' + esc(C.celebrant(v)) + '">' + HOD.icon('pencil') + '</button>'
+                + '<button type="button" class="ui-btn ui-btn--secondary ui-btn--sm ui-btn--icon absolute right-2 top-2" data-action="charis.portrait" data-ref="' + esc(v.ref) + '" data-event="' + esc(v.event_type) + '" aria-label="Edit the portrait of ' + esc(C.celebrant(v)) + '">' + HOD.icon('pencil') + '</button>'
                 + '<figcaption class="absolute inset-x-0 bottom-0 space-y-1 bg-gradient-to-t from-black/85 to-transparent p-3 pt-10 text-white">'
                 + '<div class="flex flex-wrap gap-1">' + C.badge(recapLabel(v.event_type), RECAP_TONES[v.event_type] || 'info') + '</div>'
                 + '<p class="text-xs opacity-80">' + esc(v.event_date) + '</p>'
@@ -505,8 +505,11 @@
 
     HOD.actions.on('charis.portrait', function (btn) {
         var ref = btn.getAttribute('data-ref');
-        var member = recap.filter(function (m) { return String(m.ref) === ref; })[0];
+        // One person can have two cards this month: a birthday and an anniversary.
+        var event = btn.getAttribute('data-event');
+        var member = recap.filter(function (m) { return String(m.ref) === ref && m.event_type === event; })[0];
         C.$('#charis-portrait-ref').value = ref;
+        C.$('#charis-portrait-event').value = event;
         C.$('#charis-portrait-upload').value = '';
         portraitFilter = 'none';
         C.$$('[data-action="charis.portrait-filter"]').forEach(function (b) { b.setAttribute('aria-pressed', b.getAttribute('data-filter') === 'none' ? 'true' : 'false'); });
@@ -539,7 +542,7 @@
         ctx.filter = FILTERS[portraitFilter];
         ctx.drawImage(cropped, 0, 0);
         HOD.busy(btn, true);
-        C.api({ action: 'update_celebration_picture', ref: C.$('#charis-portrait-ref').value, image_base64: out.toDataURL('image/jpeg', 0.88) }).then(function (res) {
+        C.api({ action: 'update_celebration_picture', ref: C.$('#charis-portrait-ref').value, event_type: C.$('#charis-portrait-event').value, image_base64: out.toDataURL('image/jpeg', 0.88) }).then(function (res) {
             HOD.toast(res.message || 'Portrait saved.', 'success');
             HOD.dialog.close('charis-portrait');
             loadRecap();

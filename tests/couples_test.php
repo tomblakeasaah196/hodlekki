@@ -11,7 +11,8 @@
 //   - A couple's wedding anniversary is ONE line, husband first, both first
 //     names then his last name (28 Nov 2026): "Pastor Ebele & Min. Bolanle
 //     Uzo-Peters"; no last name for him: first names only; one spouse in
-//     church: "Bro. John Uzo & wife".
+//     the congregation: "Mr. and Mrs. Uzo" (26 Dec 2026), a titled husband
+//     "Pastor and Mrs. Uzo"; a spouse who left the church is not named.
 //   - Of a couple's two rows the assigned one is kept, else the husband's.
 //   - Linking from Congregation links both ways, marks the spouse Married and
 //     shares the anniversary; Single/Divorced or a new spouse unlinks; a
@@ -60,7 +61,7 @@ function cp_db(bool $migrated = true): PDO
     $pdo = new PDO('sqlite::memory:');
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
     $pdo->exec('CREATE TABLE users (id INTEGER PRIMARY KEY, first_name TEXT, last_name TEXT, gender TEXT,
-                spiritual_status TEXT, marital_status TEXT, wedding_anniversary TEXT'
+                spiritual_status TEXT, marital_status TEXT, wedding_anniversary TEXT, attendance_status TEXT'
         . ($migrated ? ', spouse_id INTEGER NULL' : '') . ')');
     return $pdo;
 }
@@ -114,8 +115,13 @@ same('husband first, then his last name', 'Pastor Ebele & Min. Bolanle Uzo-Peter
 same('no last name for him: first names only', 'Pastor Ebele & Min. Bolanle',
     couples_name(['first_name' => 'Bolanle', 'last_name' => 'Adeyemi', 'gender' => 'Female', 'title' => 'Min.'],
         ['first_name' => 'Ebele', 'last_name' => '  ', 'gender' => 'Male', 'title' => 'Pastor']));
-same('husband alone in church', 'Bro. John Uzo & wife', couples_name(['first_name' => 'John', 'last_name' => 'Uzo', 'gender' => 'Male', 'title' => 'Bro.'], null));
-same('wife alone in church', 'Sis. Ada Okafor & husband', couples_name(['first_name' => 'Ada', 'last_name' => 'Okafor', 'gender' => 'Female', 'title' => 'Sis.'], null));
+same('husband alone in church', 'Mr. and Mrs. Uzo', couples_name(['first_name' => 'John', 'last_name' => 'Uzo', 'gender' => 'Male', 'title' => 'Bro.'], null));
+same('wife alone in church', 'Mr. and Mrs. Okafor', couples_name(['first_name' => 'Ada', 'last_name' => 'Okafor', 'gender' => 'Female', 'title' => 'Sis.'], null));
+foreach (['Pastor', 'Dir.', 'Min.'] as $t) {
+    same("a husband who is {$t} keeps it", "{$t} and Mrs. Uzo", couples_name(['first_name' => 'John', 'last_name' => 'Uzo', 'gender' => 'Male', 'title' => $t], null));
+}
+same('a titled wife alone is still Mr. and Mrs.', 'Mr. and Mrs. Uzo', couples_name(['first_name' => 'Ada', 'last_name' => 'Uzo', 'gender' => 'Female', 'title' => 'Pastor'], null));
+same('no last name on file: the first name', 'Mr. and Mrs. Ada', couples_name(['first_name' => 'Ada', 'last_name' => ' ', 'gender' => 'Female', 'title' => 'Sis.'], null));
 
 echo "Linking\n";
 $pdo = cp_db();
@@ -166,11 +172,17 @@ $rows = couples_label_rows($pdo, [$wa(2, 'Bolanle'), $wa(1, 'Ebele'), array_merg
 same('a couple is one row', 2, count($rows));
 same('the couple line ends with his last name', 'Pastor Ebele & Min. Bolanle Surname1', $rows[0]['display_name']);
 same('the husband\'s row is kept', 1, $rows[0]['target_user_id']);
-same('one spouse in church', 'Bro. John Surname3 & wife', $rows[1]['display_name']);
+same('one spouse in church', 'Mr. and Mrs. Surname3', $rows[1]['display_name']);
 $rows = couples_label_rows($pdo, [$wa(2, 'Bolanle')], 'target_user_id', ['Wedding_Anniversary'], $seats);
 same('the wife\'s row still ends with HIS last name', 'Pastor Ebele & Min. Bolanle Surname1', $rows[0]['display_name']);
 $rows = couples_label_rows($pdo, [$wa(1, 'Ebele'), $wa(2, 'Bolanle', 77)], 'target_user_id', ['Wedding_Anniversary'], $seats);
 same('the assigned row is kept', [1, 2, 77], [count($rows), $rows[0]['target_user_id'], $rows[0]['assignment_id']]);
+foreach (COUPLES_DEPARTED as $left) {
+    $pdo->prepare('UPDATE users SET attendance_status = ? WHERE id = 1')->execute([$left]);
+    $rows = couples_label_rows($pdo, [$wa(2, 'Bolanle')], 'target_user_id', ['Wedding_Anniversary'], $seats);
+    same("a spouse marked {$left} is not named", 'Mr. and Mrs. Surname2', $rows[0]['display_name']);
+}
+$pdo->exec('UPDATE users SET attendance_status = NULL WHERE id = 1');
 
 $bd = couples_label_rows($pdo, [
     ['target_user_id' => 4, 'event_type' => 'Birthday', 'first_name' => 'Ngozi', 'last_name' => 'Surname4'],
@@ -189,12 +201,26 @@ same('… named with his last name', 'Pastor Ebele & Min. Bolanle Uzo-Peters', $
 same('… keeping the photo they have', '/w.jpg', $recap[0]['display_picture']);
 same('a Junior Church id is not read as a member', '', $recap[1]['title']);
 
+echo "Recap portraits\n";
+same('an anniversary photo has its own column', 'anniversary_picture', couples_portrait_column('user', 'Anniversary', true));
+same('a birthday photo stays the birthday photo', 'celebration_picture', couples_portrait_column('user', 'Birthday', true));
+same('no event sent = birthday', 'celebration_picture', couples_portrait_column('user', '', true));
+same('a Junior Church child has the one column', 'celebration_picture', couples_portrait_column('jc', 'Anniversary', true));
+same('before the migration both share it', 'celebration_picture', couples_portrait_column('user', 'Anniversary', false));
+$charisApi = (string) file_get_contents(__DIR__ . '/../api/charis_api.php');
+$recapSql = substr($charisApi, (int) strpos($charisApi, "case 'get_envision_recap':"), 5000);
+$recapSql = substr($recapSql, 0, (int) strpos($recapSql, "case 'update_celebration_picture':") ?: 5000);
+same('the recap leaves out people who left, birthdays and anniversaries', 2, substr_count($recapSql, "NOT IN ('Relocated', 'Attends_Another_Church', 'Attends Another Church')"));
+ok('the recap reads the anniversary column', str_contains($charisApi, 'NULLIF(u.{$annivCol}'));
+$charisJs = (string) file_get_contents(__DIR__ . '/../assets/ui/js/pages/charis-ops.js');
+ok('the portrait editor says which card it is saving', str_contains($charisJs, "event_type: C.$('#charis-portrait-event').value"));
+
 echo "Before the migration\n";
 $old = cp_db(false);
 cp_person($old, 1, 'Ebele', 'Male', 'Pastor', 'Married', '2015-12-05');
 same('sync is a no-op', null, couples_sync($old, 1, 'Married', 2, null));
 $rows = couples_label_rows($old, [$wa(1, 'Ebele')], 'target_user_id', ['Wedding_Anniversary'], $seats);
-same('rows are still named', 'Pastor Ebele Surname1 & wife', $rows[0]['display_name']);
+same('rows are still named', 'Pastor and Mrs. Surname1', $rows[0]['display_name']);
 
 echo "\n{$passed} passed, {$failed} failed\n";
 exit($failed > 0 ? 1 : 0);
