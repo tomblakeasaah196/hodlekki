@@ -342,6 +342,7 @@ $charisCancel = ui_button('Cancel', ['variant' => 'ghost', 'attrs' => ['data-dia
 
 <?= ui_dialog_start('charis-portrait', ['title' => 'Edit portrait', 'description' => 'Crop the photo for the slides.', 'size' => 'lg']) ?>
     <input type="hidden" id="charis-portrait-ref">
+    <input type="hidden" id="charis-portrait-event">
     <div class="mx-auto max-h-[60vh] max-w-sm overflow-hidden rounded-ui bg-surface-sunken">
         <img id="charis-cropper-img" class="block max-w-full" src="data:," alt="The portrait being cropped">
     </div>

@@ -76,7 +76,7 @@ an email for later and reuses it.
 - **Birthdays** lists the members (and Junior Church children) with birthdays this month and next.
 - **Life events** lists weddings, dedications, births and other milestones. Press **Log event** to add one.
 - Leaders press **Assign** to give a celebration to a Charis worker. The worker marks **Flyer posted** and then **Done**.
-- **Monthly recap** (leaders) shows this month's celebrants. Tap a portrait to crop it or change the photo, then **Export** to save the celebration slides.
+- **Monthly recap** (leaders) shows this month's celebrants. Tap a portrait to crop it or change the photo, then **Export** to save the celebration slides. A birthday and a wedding anniversary each keep their own photo. People marked **Relocated** or **Attends another church** are left out. When only one spouse is in the congregation, the anniversary reads "Mr. and Mrs." and their last name (a husband who is a Pastor, Director or Minister keeps his title).
 
 ## Events: task-based logistics
 

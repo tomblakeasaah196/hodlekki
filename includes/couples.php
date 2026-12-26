@@ -28,10 +28,17 @@
 // then the HUSBAND's last name (owner, 28 Nov 2026):
 // "Pastor Ebele & Min. Bolanle Uzo-Peters". No husband's last name on file:
 // first names only, "Pastor Ebele & Min. Bolanle". When only one spouse is in
-// church, their own last name: "Bro. John Uzo & wife" / "Sis. Ada Okafor &
-// husband".
+// the congregation (owner, 26 Dec 2026): "Mr. and Mrs. Okafor", the member's
+// own last name; a husband with a church title keeps it, "Pastor and Mrs. Uzo".
+// A linked spouse who relocated or attends another church (COUPLES_DEPARTED)
+// is not in the congregation, so is never named.
 //
 // Tests: php tests/couples_test.php (SQLite).
+
+/** Attendance statuses of people who left: never named among the celebrants. */
+if (!defined('COUPLES_DEPARTED')) {
+    define('COUPLES_DEPARTED', ['Relocated', 'Attends_Another_Church', 'Attends Another Church']);
+}
 
 if (!function_exists('couples_ready')) {
 
@@ -183,7 +190,7 @@ if (!function_exists('couples_ready')) {
         $spouseCol = couples_ready($pdo) ? 'spouse_id' : 'NULL AS spouse_id';
         $out = [];
         foreach (array_chunk($ids, 500) as $chunk) {
-            $stmt = $pdo->prepare("SELECT id, first_name, last_name, gender, spiritual_status, {$spouseCol}
+            $stmt = $pdo->prepare("SELECT id, first_name, last_name, gender, spiritual_status, attendance_status, {$spouseCol}
                                      FROM users WHERE id IN (" . implode(',', array_fill(0, count($chunk), '?')) . ')');
             $stmt->execute($chunk);
             foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
@@ -211,16 +218,18 @@ if (!function_exists('couples_ready')) {
      * A couple's line, husband first: both titled first names, then the
      * husband's last name ("Pastor Ebele & Min. Bolanle Uzo-Peters"); first
      * names only when he has no last name on file. $b is null when the spouse
-     * is not in church: "Bro. John Uzo & wife".
+     * is not in the congregation: "Mr. and Mrs. Uzo", or "Pastor and Mrs. Uzo"
+     * when the member is a husband with a church title (Pastor, Dir., Min.).
      */
     function couples_name(array $a, ?array $b): string
     {
         $one = static fn (array $p): string => couples_titled((string) ($p['title'] ?? ''), (string) ($p['first_name'] ?? ''));
         if ($b === null) {
-            $g = strtolower(trim((string) ($a['gender'] ?? '')));
-            $other = $g === 'male' ? 'wife' : ($g === 'female' ? 'husband' : 'spouse');
-            return couples_titled((string) ($a['title'] ?? ''), (string) ($a['first_name'] ?? ''), (string) ($a['last_name'] ?? ''))
-                . ' & ' . $other;
+            $title = (string) ($a['title'] ?? '');
+            $isHusband = strtolower(trim((string) ($a['gender'] ?? ''))) === 'male';
+            $mr = $isHusband && in_array($title, ['Pastor', 'Dir.', 'Min.'], true) ? $title : 'Mr.';
+            $last = trim((string) ($a['last_name'] ?? ''));
+            return couples_titled($mr . ' and Mrs.', $last !== '' ? $last : (string) ($a['first_name'] ?? ''));
         }
         if (couples_is_female($a['gender'] ?? null) && !couples_is_female($b['gender'] ?? null)) {
             [$a, $b] = [$b, $a];
@@ -275,6 +284,9 @@ if (!function_exists('couples_ready')) {
             if ($spouse !== null && (int) ($spouse['spouse_id'] ?? 0) !== (int) $me['id']) {
                 $spouse = null;   // a one-way link does not count
             }
+            if ($spouse !== null && in_array((string) ($spouse['attendance_status'] ?? ''), COUPLES_DEPARTED, true)) {
+                $spouse = null;   // they left: not named
+            }
             $meRow = $me;
             $meRow['first_name'] = (string) ($r['first_name'] ?? $me['first_name']);
             $meRow['last_name'] = (string) ($r['last_name'] ?? $me['last_name']);
@@ -310,6 +322,19 @@ if (!function_exists('couples_ready')) {
             $out[$kept[$key]] = $other;
         }
         return $out;
+    }
+
+    /**
+     * The column a recap card's uploaded portrait lives in. A birthday and a
+     * wedding anniversary each keep their own, so a photo uploaded on one
+     * never shows on the other. $split = users.anniversary_picture has arrived
+     * (migration 20261231090000); before it both share celebration_picture.
+     * Junior Church children ('jc') only have birthdays.
+     */
+    function couples_portrait_column(string $source, string $event, bool $split): string
+    {
+        $wedding = in_array($event, ['Anniversary', 'Wedding_Anniversary'], true);
+        return $source === 'user' && $wedding && $split ? 'anniversary_picture' : 'celebration_picture';
     }
 
     /**

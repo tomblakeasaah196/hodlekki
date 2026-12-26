@@ -383,7 +383,10 @@ try {
                 ? "COALESCE(NULLIF(jc.celebration_picture, ''), NULLIF(jc.picture_path, ''))"
                 : "NULLIF(jc.picture_path, '')";
 
-            // Fallback Logic: Celebration Pic -> Wedding Pic (if anniversary) -> Profile Pic
+            // Anyone who relocated or attends another church is left out, as in
+            // the Birthdays and Life events lists (owner, 26 Dec 2026).
+            // Fallback Logic: the card's own uploaded portrait -> Wedding Pic (if anniversary) -> Profile Pic
+            $annivCol = couples_portrait_column('user', 'Anniversary', charis_column_exists($pdo, 'users', 'anniversary_picture'));
             $stmt = $pdo->prepare("
                 SELECT u.id, 'user' as source, CONCAT('user_', u.id) as ref,
                        u.first_name, u.last_name, 
@@ -394,18 +397,20 @@ try {
                 FROM users u
                 LEFT JOIN charis_assignments ca ON u.id = ca.target_user_id AND ca.event_type = 'Birthday' AND ca.assignment_year = YEAR(CURDATE())
                 WHERE MONTH(u.dob) = ? AND u.spiritual_status IN ('Member', 'Worker', 'Pastor')
+                  AND COALESCE(u.attendance_status, '') NOT IN ('Relocated', 'Attends_Another_Church', 'Attends Another Church')
                 
                 UNION ALL
                 
                 SELECT u.id, 'user' as source, CONCAT('user_', u.id) as ref,
                        u.first_name, u.last_name, 
-                       COALESCE(NULLIF(u.celebration_picture, ''), NULLIF(u.wedding_picture_path, ''), NULLIF(u.picture_path, '')) as display_picture,
+                       COALESCE(NULLIF(u.{$annivCol}, ''), NULLIF(u.wedding_picture_path, ''), NULLIF(u.picture_path, '')) as display_picture,
                        'Anniversary' as event_type, DATE_FORMAT(u.wedding_anniversary, '%D %b') as event_date,
                        DAY(u.wedding_anniversary) as sort_day,
                        ca.celebratory_message
                 FROM users u
                 LEFT JOIN charis_assignments ca ON u.id = ca.target_user_id AND ca.event_type = 'Wedding_Anniversary' AND ca.assignment_year = YEAR(CURDATE())
                 WHERE MONTH(u.wedding_anniversary) = ? AND u.spiritual_status IN ('Member', 'Worker', 'Pastor')
+                  AND COALESCE(u.attendance_status, '') NOT IN ('Relocated', 'Attends_Another_Church', 'Attends Another Church')
 
                 UNION ALL
 
@@ -478,9 +483,11 @@ try {
             
             if (file_put_contents($file_path, $image_base64_decoded)) {
                 $db_path = '/uploads/celebrations/' . $filename;
-                $sql = ($target_source === 'jc')
-                    ? "UPDATE junior_church_roster SET celebration_picture = ? WHERE id = ?"
-                    : "UPDATE users SET celebration_picture = ? WHERE id = ?";
+                // The card it was uploaded on decides the slot: birthday or
+                // wedding anniversary, never both.
+                $column = couples_portrait_column($target_source, (string) ($_POST['event_type'] ?? ''), charis_column_exists($pdo, 'users', 'anniversary_picture'));
+                $table = $target_source === 'jc' ? 'junior_church_roster' : 'users';
+                $sql = "UPDATE {$table} SET {$column} = ? WHERE id = ?";
                 $stmt = $pdo->prepare($sql);
                 $stmt->execute([$db_path, $target_id]);
                 
