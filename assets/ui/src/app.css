@@ -2542,6 +2542,7 @@
  * ====================================================================== */
 
     body.ui-app {
+        height: 100vh;   /* Chrome before 108 (older Android) has no dvh: without a height nothing here scrolls */
         height: 100dvh;
         overflow: hidden;
         background: var(--ui-canvas);
@@ -5638,6 +5639,7 @@
     .ui-main-col {
         display: flex;
         flex-direction: column;
+        height: 100vh;   /* the same fallback as body.ui-app */
         height: 100dvh;
         min-width: 0;
     }

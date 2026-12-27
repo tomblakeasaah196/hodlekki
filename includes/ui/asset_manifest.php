@@ -8,7 +8,7 @@ return [
     '/assets/js/modal-manager.js' => '1db6ce2e5624',
     '/assets/js/monitor_wall.js' => '00d5232947dd',
     '/assets/js/tab-deeplink.js' => '007f7df13420',
-    '/assets/ui/app.css' => '848316bd1232',
+    '/assets/ui/app.css' => 'fe8d7dabb043',
     '/assets/ui/icons.svg' => 'b5c10147edff',
     '/assets/ui/js/email-editor.js' => '0ded3703e4d3',
     '/assets/ui/js/legacy.js' => 'f26c58951edf',
