@@ -71,9 +71,9 @@ rejects('Ab3',              'at least');
 rejects('Ab3xyzp',          'at least');                 // 7 chars: below the 8 minimum
 rejects('NoDigitsInHere',   'number');
 rejects('12345678',         'letters');                  // numbers alone
-rejects('MyPassword1234',   'easy to guess');            // contains "password"
-rejects('Qwerty123456',     'easy to guess');
-rejects('Hodlekki12345',    'easy to guess');
+rejects('MyPassword1234',   "leave out the word 'password'");
+rejects('Qwerty123456',     "leave out the word 'qwerty'");
+rejects('Hodlekki12345',    "leave out the word 'hodlekki'");
 rejects('aaaaaaaaaaaa',     'same character');           // also no number
 rejects(' LeadingSpace1',   'space');
 rejects('TrailingSpace1 ',  'space');
@@ -81,9 +81,10 @@ rejects(str_repeat('Aa1', 80), 'shorter than 200');
 
 // Identity-derived passwords
 $member = ['first_name' => 'Tomiwa', 'last_name' => 'Adeleke', 'email' => 'tomiwa.a@hodlc.org'];
-rejects('Tomiwa123456',  'your own name', $member);
-rejects('xxAdeleke99Zz', 'your own name', $member);
-rejects('Ztomiwa.a55Qb', 'your own name', $member);      // email local part
+rejects('Tomiwa123456',  "leave out the name 'Tomiwa'", $member);
+rejects('xxAdeleke99Zz', "leave out the name 'Adeleke'", $member);
+rejects('Ztomiwa.a55Qb', "leave out the name 'Tomiwa'", $member);   // the email's first part holds the name too
+rejects('Zqt.ade2055Qb', "leave out the email name 'qt.ade20'", ['first_name' => 'Tomiwa', 'email' => 'qt.ade20@hodlc.org']);
 
 // Short identity fragments must NOT trigger the rule (< 4 chars)
 $shortName = ['first_name' => 'Ayo', 'last_name' => 'Eze', 'email' => 'ay@hodlc.org'];
@@ -97,6 +98,29 @@ accepts('grace123');                                     // exactly 8, lowercase
 accepts('LOWERCASE1234');                                // capitals only is fine
 accepts('mercy12345678');                                // a run of numbers, blended with letters
 accepts('abc12345');
+
+echo "\n--- a refusal names what to leave out ---\n";
+
+/** Assert the exact list of messages, in order (the test sign-in shows only the first). */
+function says(string $password, array $expected, array $user = []): void
+{
+    $problems = security_password_problems($password, $user);
+    ok('says ' . var_export($password, true) . ' -> ' . implode(' | ', $expected), $problems === $expected);
+    if ($problems !== $expected) {
+        echo '       -> ' . implode(' | ', $problems) . "\n";
+    }
+}
+
+// A long, strong password with one common word in it: only that word is wrong.
+says('Welcome-Blue#Harbour71', ["Please leave out the word 'welcome'. The rest is fine."]);
+says('BlueHarbour71Adeleke',   ["Please leave out the name 'Adeleke'. The rest is fine."], $member);
+// Every common word is named at once.
+says('Welcome-Qwerty-Harbour71', ["Please leave out the words 'qwerty' and 'welcome'. The rest is fine."]);
+// "The rest is fine" is never said when what is left would be refused too.
+says('Welcome123',             ["Please leave out the word 'welcome' and use something else there."]);
+says('Tomiwa123456',           ["Please leave out the name 'Tomiwa' and use something else there."], $member);
+says('WelcomeHarbour',         ['It must contain at least one number.', "Please leave out the word 'welcome'."]);
+says('Welcome-Adeleke-Blue71', ["Please leave out the word 'welcome'.", "Please leave out the name 'Adeleke'."], $member);
 
 echo "\n--- generated passwords always satisfy the policy ---\n";
 
@@ -122,6 +146,7 @@ ok('suggested passwords are not repeating', count($seen) > 190);
 echo "\n--- password rules text ---\n";
 $rules = security_password_rules();
 ok('policy advertises 4 rules (8 characters, letters and a number, an optional symbol, no obvious words)', count($rules) === 4);
+ok('policy gives examples of refused words', str_contains($rules[3], 'welcome') && str_contains($rules[3], 'password'));
 ok('policy advertises the real minimum length', str_contains($rules[0], (string) SECURITY_MIN_PASSWORD_LENGTH));
 
 echo "\n--- sign-in email policy (admin Change sign-in email) ---\n";

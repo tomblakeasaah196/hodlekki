@@ -211,7 +211,7 @@ if (!function_exists('security_password_rules')) {
             'At least ' . SECURITY_MIN_PASSWORD_LENGTH . ' characters',
             'Letters and at least one number',
             'A symbol makes it stronger (optional)',
-            'Not your name, email or an obvious word',
+            'Not your name, email or common words (welcome, password)',
         ];
     }
 }
@@ -253,12 +253,9 @@ if (!function_exists('security_password_problems')) {
             'password', 'passw0rd', 'qwerty', 'letmein', 'welcome', 'iloveyou',
             'hodlekki', 'hodlagos', 'household', 'jesuschrist', 'changeme',
         ];
-        foreach ($banned as $bad) {
-            if ($lower === $bad || str_contains($lower, $bad)) {
-                $problems[] = 'It contains a word that is far too easy to guess (' . $bad . ').';
-                break;
-            }
-        }
+        // Every one found is named at once, so nobody fixes one only to be told about the next. The sentences are built
+        // at the end, when it is known whether anything else is wrong.
+        $words = array_values(array_filter($banned, static fn (string $bad): bool => str_contains($lower, $bad)));
 
         if (preg_match('/^(.)\1+$/', $password)) {
             $problems[] = 'It cannot be the same character repeated.';
@@ -268,17 +265,42 @@ if (!function_exists('security_password_problems')) {
         $identityBits = [];
         foreach (['first_name', 'last_name'] as $field) {
             if (!empty($user[$field])) {
-                $identityBits[] = strtolower(trim((string) $user[$field]));
+                $identityBits[] = ['the name', trim((string) $user[$field])];
             }
         }
         if (!empty($user['email']) && str_contains((string) $user['email'], '@')) {
-            $identityBits[] = strtolower(explode('@', (string) $user['email'])[0]);
+            $identityBits[] = ['the email name', explode('@', (string) $user['email'])[0]];
         }
-        foreach ($identityBits as $bit) {
-            if (strlen($bit) >= 4 && str_contains($lower, $bit)) {
-                $problems[] = 'It cannot contain your own name or email address.';
+        $identity = null;
+        foreach ($identityBits as [$what, $bit]) {
+            if (strlen($bit) >= 4 && str_contains($lower, strtolower($bit))) {
+                $identity = [$what, $bit];
                 break;
             }
+        }
+
+        // Name what to leave out (owner, 27 Dec 2026): "too easy to guess" read as "the whole password is weak", so
+        // people with a long, strong password got stuck.
+        $leaveOut = [];
+        if ($words !== []) {
+            $leaveOut[] = (count($words) === 1 ? 'the word ' : 'the words ') . "'" . implode("' and '", $words) . "'";
+        }
+        if ($identity !== null) {
+            $leaveOut[] = $identity[0] . " '" . $identity[1] . "'";
+        }
+        $only = $problems === [] && count($leaveOut) === 1;
+        foreach ($leaveOut as $what) {
+            $message = 'Please leave out ' . $what;
+            if (!$only) {
+                $problems[] = $message . '.';
+                continue;
+            }
+            // "The rest is fine" must be true: what is left has to pass on its own. Take 'welcome' out of Welcome123
+            // and only 123 remains, so there the advice is to put something else in its place.
+            $rest = str_ireplace($words !== [] ? $words : [$identity[1]], '', $password);
+            $problems[] = security_password_problems($rest, $user) === []
+                ? $message . '. The rest is fine.'
+                : $message . ' and use something else there.';
         }
 
         return $problems;
