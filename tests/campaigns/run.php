@@ -2010,8 +2010,9 @@ $files = array_merge(glob(__DIR__ . '/../../includes/campaigns/*.php'), [
 // our_sermons_ai_run: Our sermons' AI drafts (PR S3) ride on it the same way, after the automation.
 // jc_reminders_run: Junior Church's Sunday reminder to take attendance (25 Dec 2026), required just above its call.
 // training_live_tick: live classes that invite their learners send the Google guest list again (19 Nov 2026).
+// trainings_exam_timeouts_run: tells people their score when an exam's time ran out (27 Dec 2026), same guard.
 $optional = ['fastcgi_finish_request', 'litespeed_finish_request', 'push_release_response', 'trainings_reminders_run',
-    'our_sermons_feeds_run', 'our_sermons_ai_run', 'training_live_tick', 'jc_reminders_run'];
+    'our_sermons_feeds_run', 'our_sermons_ai_run', 'training_live_tick', 'jc_reminders_run', 'trainings_exam_timeouts_run'];
 $missing = [];
 foreach ($files as $file) {
     $tokens = token_get_all((string) file_get_contents($file));

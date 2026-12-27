@@ -94,6 +94,17 @@ if (function_exists('trainings_reminders_run')) {
         error_log('[trainings] reminders: ' . $e->getMessage());
     }
 }
+// An exam whose time ran out on a closed phone: hand it in, mark it and tell the person their score (once).
+if (function_exists('trainings_exam_timeouts_run')) {
+    try {
+        $te = trainings_exam_timeouts_run($pdo, array_filter(['now' => $at, 'dry_run' => $dry]));
+        if ($te['sent'] > 0) {
+            $line('exam time ran out: ' . $te['sent'] . ' told their score');
+        }
+    } catch (Throwable $e) {
+        error_log('[trainings] exam timeouts: ' . $e->getMessage());
+    }
+}
 // Live classes that invite their learners as Google guests: the guest list follows who is on the training.
 if (function_exists('training_live_tick') && !$dry) {
     try {

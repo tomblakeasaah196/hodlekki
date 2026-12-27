@@ -42,7 +42,7 @@ return [
     '/assets/ui/js/pages/events-analytics.js' => '95f49a28d9c9',
     '/assets/ui/js/pages/events-attendance.js' => '8a26299449ec',
     '/assets/ui/js/pages/events.js' => 'f046f082b690',
-    '/assets/ui/js/pages/exam-take.js' => 'b15142f6e2d0',
+    '/assets/ui/js/pages/exam-take.js' => '8dfb73daeb0e',
     '/assets/ui/js/pages/exams-ai.js' => 'a304cb73c451',
     '/assets/ui/js/pages/exams.js' => '77a79c72fb16',
     '/assets/ui/js/pages/finance.js' => '6bbb26309031',

@@ -1366,6 +1366,34 @@ exams_action($pdo, 'test_publish', ['item' => $itemId, 'publish' => 0], 901);
 eq('unpublished: closed to members again', null, exams_learner_enrolment($pdo, exam_item($pdo, $itemId), 902));
 eq('…the attempts are kept', 4, trn_count($pdo, 'training_attempts', 'item_id = ?', [$itemId]));
 
+// Time runs out on a closed phone (owner, 27 Dec 2026): handed in, marked and told, once.
+$xt = exam_get($pdo, $itemId);
+$told = static fn (int $u): array => $pdo->query("SELECT message, link_url FROM system_notifications WHERE user_id = {$u} AND title = 'Your result' ORDER BY id")->fetchAll(PDO::FETCH_ASSOC);
+$mailed = static fn (): int => trn_count($pdo, 'email_outbox', "flow = 'training_reminder' AND subject LIKE 'Your result%'");
+$xEnrol = trainings_enrol($pdo, $tid, 902, 'self')['id'];
+$xa = exam_start($pdo, $xt, 902, $xEnrol)['attempt'];
+$x1 = exam_attempt_rows($pdo, $xa['id'])[0];
+exam_answer($pdo, $xa, (int) $x1['position'], $shownFor($x1, $x1['correct']));
+$xEnd = exams_dt($xa['deadline_at']);
+eq('still writing: nobody is told', [0, 'started'], [trainings_exam_timeouts_run($pdo, ['now' => $xEnd->modify('-1 minute')])['sent'], exam_attempt_by_id($pdo, $xa['id'])['status']]);
+eq('a dry run hands nothing in', [0, 'started'], [trainings_exam_timeouts_run($pdo, ['now' => $xEnd->modify('+2 minutes'), 'dry_run' => true])['sent'], exam_attempt_by_id($pdo, $xa['id'])['status']]);
+eq('time ran out: told once, with nobody opening the exam', [1, 'timer'], [trainings_exam_timeouts_run($pdo, ['now' => $xEnd->modify('+2 minutes')])['sent'], exam_attempt_by_id($pdo, $xa['id'])['ended_by']]);
+$xPct = (int) round((float) exam_attempt_by_id($pdo, $xa['id'])['percent']);
+eq('…the score, how many were answered, and a link to the result', [['message' => 'Time ran out on ' . exam_item($pdo, $itemId)['title'] . '. You answered 1 of 4 and scored ' . $xPct . '%',
+    'link_url' => exam_url_take($itemId)]], $told(902));
+eq('…no email without a confirmed address', 0, $mailed());
+eq('…never twice', [0, 1], [trainings_exam_timeouts_run($pdo, ['now' => $xEnd->modify('+7 minutes')])['sent'], count($told(902))]);
+eq('a paper the page handed in is not told again', [], $told(906));
+// The same, with a confirmed address (904): the email goes by the alert lane.
+ct_confirm($pdo, 904, 'dayo.learner@gmail.com', false);
+$pdo->prepare("INSERT INTO training_attempts (exam_id, item_id, user_id, attempt_no, enrolment_id, status, started_at, deadline_at, submitted_at, ended_by, score, max_score, percent, passed)
+    VALUES (?, ?, 904, 9, ?, 'submitted', ?, ?, ?, 'timer', 0, 4, 0, 0)")->execute([$xt['id'], $itemId, $enrol, $xa['started_at'], $xa['deadline_at'], $xa['deadline_at']]);
+$xNine = (int) $pdo->lastInsertId();
+eq('a deadline over 2 hours old is old news', 0, trainings_exam_timeouts_run($pdo, ['now' => $xEnd->modify('+3 hours')])['sent']);
+eq('with a confirmed address: a notification and an email', [1, 1, 1], [trainings_exam_timeouts_run($pdo, ['now' => $xEnd->modify('+10 minutes')])['sent'], count($told(904)), $mailed()]);
+eq('…by the alert lane', 'alert', (string) $pdo->query("SELECT lane FROM email_outbox WHERE subject LIKE 'Your result%' ORDER BY id DESC LIMIT 1")->fetchColumn());
+$pdo->exec('DELETE FROM training_attempts WHERE id = ' . $xNine);
+
 // Deleting: only while nobody has started.
 eq('a test people have taken cannot be deleted', 'STARTED', exams_action($pdo, 'test_delete', ['item' => $itemId], 901)['code'] ?? null);
 $spare = act($pdo, 901, 'test_create', ['title' => 'Try-out']);
