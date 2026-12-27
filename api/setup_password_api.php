@@ -126,7 +126,7 @@ try {
             // 5. Strength policy (shared with every other password entry point)
             $problems = security_password_problems($new_password, $user);
             if (!empty($problems)) {
-                echo json_encode(['status' => 'error', 'message' => 'Password rejected: ' . implode(' ', $problems)]);
+                echo json_encode(['status' => 'error', 'message' => 'Password not saved: ' . implode(' ', $problems)]);
                 exit;
             }
 

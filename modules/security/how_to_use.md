@@ -122,9 +122,11 @@ the roster by **No sign-in email** and check their phone.
 - **5 consecutive failed sign-ins** locks the account for **15 minutes** and
   writes an `account_auto_locked` audit row. Clear it early with *Clear lockout*.
 - **Password policy** on every entry point (self-service change, admin reset,
-  first-time setup): at least 10 characters, one uppercase, one lowercase, one
-  number, and it may not contain the member's own name or email or an obvious
-  word like `password`.
+  first-time setup, email reset, training invite, test sign-in): at least 8
+  characters, with letters and a number; a symbol is optional. It may not
+  contain the member's own name or email, or a common word such as `welcome` or
+  `password`. The message names what to leave out, and says "The rest is fine"
+  when nothing else needs changing.
 - **Session fixation** is blocked — the PHP session id is rotated on login.
 - **"Keep me signed in on this device for 30 days"** (ticked by default on the
   sign-in screen) gives the device a token, so a member tapping a notification

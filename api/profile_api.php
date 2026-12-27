@@ -360,7 +360,7 @@ try {
 
             $problems = security_password_problems($new_password, $me);
             if (!empty($problems)) {
-                echo json_encode(['status' => 'error', 'message' => 'Password rejected: ' . implode(' ', $problems)]);
+                echo json_encode(['status' => 'error', 'message' => 'Password not saved: ' . implode(' ', $problems)]);
                 exit;
             }
 
