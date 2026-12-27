@@ -432,6 +432,12 @@ et_eq('just after the deadline an answer still lands (network slack)', true, exa
 et_at('2027-01-12 09:35:30');
 et_eq('past the slack, an answer hands the paper in instead', 'ENDED', exam_answer($pdo, exam_attempt_get($pdo, $exam['id'], 3), (int) $benOther['position'], [0])['code'] ?? null);
 et_eq('…ended by the timer', 'timer', exam_attempt_get($pdo, $exam['id'], 3)['ended_by']);
+$benOut = exam_result_for_learner($pdo, $exam, exam_attempt_get($pdo, $exam['id'], 3));
+et_eq('…and the result says so, with how many were answered', [true, count(array_filter(exam_attempt_rows($pdo, $ben['id']), static fn ($r) => $r['chosen'] !== []))],
+    [$benOut['timed_out'], $benOut['answered']]);
+$out = static fn (string $by, string $at): bool => exam_timed_out(['status' => 'submitted', 'ended_by' => $by, 'submitted_at' => $at, 'deadline_at' => '2027-01-12 09:35:00']);
+et_eq('time ran out: the page\'s own hand-in at zero counts, an early one and a tutor\'s do not', [true, true, false, true, false],
+    [$out('learner', '2027-01-12 09:35:01'), $out('learner', '2027-01-12 09:34:59'), $out('learner', '2027-01-12 09:34:30'), $out('closed', '2027-01-12 09:35:30'), $out('tutor', '2027-01-12 09:36:00')]);
 $res = exam_results($pdo, $exam);
 et_eq('looking at the results ends every attempt whose time is up', ['submitted', 'submitted', 'submitted', 'submitted'],
     array_column($res['rows'], 'status'));

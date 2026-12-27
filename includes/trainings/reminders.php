@@ -7,6 +7,9 @@
 //   exam_day     the day before an exam opens (PR 2's training_exams.window_open)
 //   exam_hour    an hour before it opens
 //   due          the day before a training is due (enrolment due_on)
+//   exam_timeout just after the server ended an exam whose time ran out (the
+//                phone was closed or offline): the score, any time of day.
+//                trainings_exam_timeouts_run(), owner 27 Dec 2026
 //   item_due     the morning a required item is scheduled (a reading, video,
 //                audio or assignment with a date) and is not done yet
 // Only active enrolments in published trainings; an exam already sat and a
@@ -115,6 +118,49 @@ function trainings_reminders_run(PDO $pdo, array $opts = []): array
     return $out;
 }
 
+/**
+ * Time ran out and the phone was closed or offline: the server hands the paper in and marks it here (nobody has to
+ * open the exam first), then tells the person their score once, by push and email. Not for a paper their own page
+ * handed in (they saw the score), nor when they have started another try. $opts: now, dry_run.
+ * @return array{sent:int, skipped:int, by_kind:array<string,int>}
+ */
+function trainings_exam_timeouts_run(PDO $pdo, array $opts = []): array
+{
+    $out = ['sent' => 0, 'skipped' => 0, 'by_kind' => ['exam_timeout' => 0]];
+    if (!trainings_reminders_ready($pdo) || !function_exists('exam_finalize_due') || !trainings_table_exists($pdo, 'training_attempts')) {
+        return $out;
+    }
+    $now = ($opts['now'] ?? null) instanceof DateTimeImmutable ? $opts['now'] : trainings_now();
+    $dry = !empty($opts['dry_run']);
+    if (!$dry) {
+        exam_finalize_due($pdo, $now);
+    }
+    // By the deadline, not the hand-in: a paper left open days ago and ended only now is old news.
+    $stmt = $pdo->prepare("SELECT a.id, a.user_id, a.enrolment_id, a.item_id, a.deadline_at, a.percent, i.title AS item_title,
+                                  t.id AS training_id, t.title AS training_title
+                             FROM training_attempts a JOIN training_items i ON i.id = a.item_id JOIN trainings t ON t.id = i.training_id
+                            WHERE a.status = 'submitted' AND a.ended_by IN ('timer', 'closed') AND a.percent IS NOT NULL
+                              AND a.deadline_at >= ? AND a.deadline_at <= ?
+                              AND NOT EXISTS (SELECT 1 FROM training_attempts n WHERE n.exam_id = a.exam_id AND n.user_id = a.user_id AND n.id > a.id)
+                            ORDER BY a.id");
+    $stmt->execute([trainings_sql_dt($now->modify('-2 hours')), trainings_sql_dt($now)]);
+    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $a) {
+        $enrolment = (int) ($a['enrolment_id'] ?? 0) ?: (int) (trainings_enrolment_for($pdo, (int) $a['training_id'], (int) $a['user_id'])['id'] ?? 0);
+        if ($enrolment <= 0) {
+            $out['skipped']++;   // no enrolment to claim it on: they see the score when they open it
+            continue;
+        }
+        $rows = exam_attempt_rows($pdo, (int) $a['id']);
+        $answered = count(array_filter($rows, static fn ($r) => $r['chosen'] !== []));
+        trainings_reminder_send($pdo, 'exam_timeout', ['enrolment_id' => $enrolment, 'user_id' => (int) $a['user_id']], $a + [
+            'words' => ['Your result', 'Time ran out on ' . $a['item_title'] . '. You answered ' . $answered . ' of ' . count($rows)
+                        . ' and scored ' . (int) round((float) $a['percent']) . '%'],
+            'link' => exam_url_take((int) $a['item_id']),
+        ], (string) $a['deadline_at'], $now, $dry, $out);
+    }
+    return $out;
+}
+
 /** Active learners on a training who have not finished this item. @return list<array{enrolment_id:int, user_id:int}> */
 function trainings_reminder_learners(PDO $pdo, int $trainingId, int $itemId): array
 {
@@ -151,8 +197,8 @@ function trainings_reminder_send(PDO $pdo, string $kind, array $person, array $j
         return;
     }
     $claim = (int) $pdo->lastInsertId();
-    [$title, $line] = trainings_reminder_words($kind, $job, $targetAt);
-    $link = '/modules/trainings/?t=' . (int) $job['training_id'];
+    [$title, $line] = $job['words'] ?? trainings_reminder_words($kind, $job, $targetAt);
+    $link = $job['link'] ?? '/modules/trainings/?t=' . (int) $job['training_id'];
     $channels = [];
     if (trainings_notify($pdo, [(int) $person['user_id']], $title, $line, $link) > 0) {
         $channels[] = 'push';
@@ -202,10 +248,10 @@ function trainings_reminder_email(PDO $pdo, int $userId, string $kind, string $t
         $doc = ['v' => 1, 'subject' => $title . ': ' . $line, 'preheader' => $line, 'blocks' => [
             ['type' => 'heading', 'level' => 1, 'align' => 'left', 'text' => $title],
             email_doc_paragraphs('Hi {{first_name}},', $line . '.'),
-            ['type' => 'button', 'label' => 'Open my training', 'href' => $url, 'style' => 'primary', 'align' => 'left'],
+            ['type' => 'button', 'label' => $kind === 'exam_timeout' ? 'See my result' : 'Open my training', 'href' => $url, 'style' => 'primary', 'align' => 'left'],
             ['type' => 'footer'],
         ]];
-        $hour = str_ends_with($kind, '_hour');
+        $hour = str_ends_with($kind, '_hour') || $kind === 'exam_timeout';   // these can't wait: the alert lane
         $r = email_send_doc($pdo, $doc, $person + ['email' => $to], [
             'lane' => $hour ? 'alert' : 'automation', 'purpose' => 'account', 'flow' => 'training_reminder', 'to_email' => $to, 'now' => $hour,
         ]);

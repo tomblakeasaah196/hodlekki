@@ -819,8 +819,10 @@ function exam_result_for_learner(PDO $pdo, array $exam, array $attempt, ?DateTim
     $wrong = [];
     $missed = [];
     $count = 0;
+    $answered = 0;
     foreach (exam_attempt_rows($pdo, (int) $attempt['id']) as $r) {
         $count++;
+        $answered += $r['chosen'] === [] ? 0 : 1;
         if ((int) $r['is_correct'] === 1) {
             continue;
         }
@@ -845,7 +847,24 @@ function exam_result_for_learner(PDO $pdo, array $exam, array $attempt, ?DateTim
         'questions' => $count, 'wrong_count' => count($wrong), 'review_open' => $open,
         'review_when' => $review['when'], 'review_at' => $open ? null : $review['at'], 'wrong' => $open ? $wrong : [],
         'missed' => $missed, 'test' => $test,
+        'timed_out' => exam_timed_out($attempt), 'answered' => $answered,
     ];
+}
+
+/**
+ * Did the time run out on a finished attempt? The server ended it (timer, closed), or the page handed it in as
+ * its clock reached zero: that is recorded as the learner's own hand-in, at the deadline (a second's rounding).
+ */
+function exam_timed_out(array $attempt): bool
+{
+    if (($attempt['status'] ?? '') !== 'submitted') {
+        return false;
+    }
+    if (in_array((string) ($attempt['ended_by'] ?? ''), ['timer', 'closed'], true)) {
+        return true;
+    }
+    return ($attempt['ended_by'] ?? '') === 'learner' && !empty($attempt['submitted_at'])
+        && exams_dt((string) $attempt['submitted_at'])->getTimestamp() >= exams_dt((string) $attempt['deadline_at'])->getTimestamp() - 1;
 }
 
 /**

@@ -195,6 +195,7 @@
             '<h2 class="xt-title" id="xt-result-title">' + (passed ? 'You passed. Well done!' : 'Not this time') + '</h2>' +
             '<p class="xt-result__line">' + esc(passed ? 'Thank you for learning with us. Keep going.'
                 : (v.can_retake ? 'Look over the ones you missed, then try again.' : 'Thank you for sitting it. Keep learning; your tutor can help.')) + '</p>' +
+            (r.timed_out ? '<p class="xt-result__line"><strong>Time ran out.</strong> ' + esc('You answered ' + (Number(r.answered) || 0) + ' of ' + (Number(r.questions) || 0) + '.') + '</p>' : '') +
             '<div class="xt-score"><p class="xt-score__pct"><span data-xt-pct>' + pct + '</span>%</p>' +
             '<div class="xt-score__bar" role="img" aria-label="' + esc(pct + '%, and ' + r.pass_percent + '% to pass') + '">' +
             '<span class="xt-score__fill" data-xt-score></span><span class="xt-score__pass" data-xt-passmark></span></div>' +
