@@ -35,6 +35,21 @@ function cr_hydrate(array $r): array
     return $r;
 }
 
+/** Has the period only just begun, with nothing that happened in it recorded yet? */
+function cr_too_early(array $figures, array $p, string $today): bool
+{
+    if ($p['end'] < $today) {
+        return false;
+    }
+    $d = cr_effective($figures, []);
+    foreach (['attendance', 'services', 'newcomers', 'events', 'outreach', 'junior', 'testimonies'] as $k) {
+        if (cr_section_has_data($k, $d)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /** Newest period first. @return list<array> without their figures */
 function cr_list(PDO $pdo): array
 {
@@ -44,7 +59,7 @@ function cr_list(PDO $pdo): array
     }, $pdo->query('SELECT id, kind, starts_on, ends_on, figures_at, updated_at FROM church_reports ORDER BY starts_on DESC, kind DESC')->fetchAll(PDO::FETCH_ASSOC));
 }
 
-/** The period's report, counted now if there is none yet. @return array{id:int, new:bool} */
+/** The period's report, counted now if there is none yet; id 0 when it is too early for one. @return array{id:int, new:bool} */
 function cr_start(PDO $pdo, array $p, int $userId, string $today): array
 {
     $find = $pdo->prepare('SELECT id FROM church_reports WHERE kind = ? AND starts_on = ?');
@@ -52,11 +67,15 @@ function cr_start(PDO $pdo, array $p, int $userId, string $today): array
     if ($id = (int) $find->fetchColumn()) {
         return ['id' => $id, 'new' => false];
     }
+    $figures = cr_figures($pdo, $p, $today);
+    if (cr_too_early($figures, $p, $today)) {
+        return ['id' => 0, 'new' => false];
+    }
     $now = cr_now();
     try {
         $pdo->prepare('INSERT INTO church_reports (kind, starts_on, ends_on, figures, edits, words, figures_at, version, created_by, updated_by, created_at, updated_at)
                        VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)')
-            ->execute([$p['kind'], $p['start'], $p['end'], cr_json(cr_figures($pdo, $p, $today)), '{}', '{}', $now, $userId, $userId, $now, $now]);
+            ->execute([$p['kind'], $p['start'], $p['end'], cr_json($figures), '{}', '{}', $now, $userId, $userId, $now, $now]);
         return ['id' => (int) $pdo->lastInsertId(), 'new' => true];
     } catch (PDOException $e) {
         $find->execute([$p['kind'], $p['start']]);   // someone else started it a moment ago
@@ -88,10 +107,27 @@ function cr_write(PDO $pdo, int $id, int $version, int $userId, array $set): boo
     return $st->rowCount() === 1;
 }
 
-/** Count again; what people typed stays. */
+/** Count again; what people typed stays. The AI's words go: they were about the old figures, and it writes again. */
 function cr_refresh(PDO $pdo, array $report, int $version, int $userId, string $today): bool
 {
-    return cr_write($pdo, $report['id'], $version, $userId, ['figures' => cr_figures($pdo, $report['period'], $today), 'figures_at' => cr_now()]);
+    $words = $report['words'];
+    unset($words['auto']);
+    foreach ($words['sections'] ?? [] as $key => $w) {
+        if (($w['src'] ?? '') === 'ai') {
+            unset($words['sections'][$key]['body'], $words['sections'][$key]['src']);
+        }
+    }
+    return cr_write($pdo, $report['id'], $version, $userId, ['figures' => cr_figures($pdo, $report['period'], $today), 'figures_at' => cr_now(), 'words' => $words]);
+}
+
+/** The report, counted again first when it was made before the app learned to count more. */
+function cr_current(PDO $pdo, array $report, int $userId, string $today): array
+{
+    if (($report['figures']['v'] ?? 1) >= CR_FIGURES_V) {
+        return $report;
+    }
+    cr_refresh($pdo, $report, $report['version'], $userId, $today);   // false: someone else just did it
+    return cr_get($pdo, $report['id']) ?? $report;
 }
 
 // ---------------------------------------------------------------------------
@@ -122,7 +158,8 @@ function cr_effective(array $figures, array $edits): array
     foreach (CR_TABLES as $name => $t) {
         $rows = $figures[$name] ?? [];
         if ($t['kind'] === 'list') {
-            $out[$name] = $edits[$name]['rows'] ?? $rows;
+            // A row kept from before a column was added has none of it.
+            $out[$name] = array_map(static fn (array $r): array => $r + array_fill_keys(array_keys($t['cols']), null), $edits[$name]['rows'] ?? $rows);
             continue;
         }
         foreach ($rows as &$row) {
@@ -263,14 +300,23 @@ function cr_cover(array $report): array
 function cr_section_has_data(string $section, array $d): bool
 {
     $s = cr_summary($d);
+    $any = static function (array $sections) use ($d): bool {
+        foreach ($sections as $k) {
+            if (cr_section_has_data($k, $d)) {
+                return true;
+            }
+        }
+        return false;
+    };
     return match ($section) {
-        'opening', 'ahead' => false,
-        'summary' => true,
+        'opening', 'summary' => $any(['people', 'attendance', 'newcomers', 'events', 'workers', 'outreach', 'junior', 'testimonies']),
+        'ahead' => cr_ahead_points($d) !== [],
+        'people' => cr_sum($d['people'], 'people') > 0 || cr_sum($d['growth'], 'people') > 0,
         'attendance' => $s['sunday']['now'] !== null || $s['midweek']['now'] !== null,
         'services' => cr_filled($d['services'], ['two']) !== [],
-        'newcomers' => $s['first']['now'] !== null,
+        'newcomers' => (int) $s['first']['now'] > 0 || $s['second']['now'] > 0,
         'events' => $d['events'] !== [],
-        'workers' => $s['workers']['now'] !== null || $d['departments'] !== [] || $d['trainings'] !== [],
+        'workers' => (int) $s['workers']['now'] > 0 || $d['departments'] !== [] || $d['trainings'] !== [],
         'outreach' => (int) $s['souls']['now'] > 0,
         'junior' => $s['junior']['now'] !== null,
         'testimonies' => $d['testimonies'] !== [],
@@ -382,27 +428,114 @@ function cr_peak(array $rows, callable $value): ?array
     return $value($rows[0]) > $value($rows[1]) ? $rows[0] : null;
 }
 
+/**
+ * What the figures say to do next: whole sentences, the most pressing first.
+ * The rules behind Looking ahead; the AI only puts them into paragraphs.
+ */
+function cr_ahead_points(array $d): array
+{
+    $s = cr_summary($d);
+    $of = static fn (string $t, string $k): int => (int) (array_column($d[$t], 'people', 'key')[$k] ?? 0);
+    $t = [];
+    if (($n = $of('journey', 'one') - $of('journey', 'two')) > 0) {
+        $t[] = 'Reach out to the ' . cr_count($n, 'first timer', 'first timers') . ' who ' . ($n === 1 ? 'has' : 'have') . ' not yet come a second Sunday.';
+    }
+    if (($n = $of('followup', 'none')) > 0) {
+        $t[] = 'Give every first timer someone to follow them up; ' . cr_n($n) . ($n === 1 ? ' is' : ' are') . ' still waiting for one.';
+    }
+    if ((int) $s['sunday']['change'] < 0) {
+        $t[] = 'Win back Sunday attendance, which fell by ' . abs($s['sunday']['change']) . '%, by calling and visiting those we have missed.';
+    }
+    if ($s['midweek']['now'] !== null && $s['main']['now'] !== null && $s['midweek']['now'] * 2 < $s['main']['now']) {
+        $t[] = 'Invite more of our Sunday family to midweek, where the average is ' . cr_n($s['midweek']['now']) . ' against ' . cr_n($s['main']['now']) . ' in main church on Sundays.';
+    }
+    if (($n = $of('funnel', 'met') - $of('funnel', 'came')) > 0) {
+        $t[] = 'Keep in touch with the ' . cr_count($n, 'person', 'people') . ' met in outreach who ' . ($n === 1 ? 'has' : 'have') . ' not visited church yet.';
+    }
+    if (($n = (int) $s['members']['now'] - (int) $s['workers']['now']) > 0 && (int) $s['workers']['now'] > 0) {
+        $t[] = 'Help more members find a place to serve; ' . cr_count($s['workers']['now'], 'person serves', 'people serve') . ' in a department today.';
+    }
+    if (($n = (int) cr_sum($d['trainings'], 'enrolled') - (int) cr_sum($d['trainings'], 'completed')) > 0) {
+        $t[] = 'See our trainings through to completion; ' . cr_count($n, 'place is', 'places are') . ' still to be completed.';
+    }
+    if ($t === [] && (int) $s['members']['now'] > 0) {
+        $t[] = 'Keep caring for the ' . cr_count($s['members']['now'], 'member', 'members') . ' on our register.';
+    }
+    return array_slice($t, 0, 5);
+}
+
+/** Is it recorded for at least half the people? With less, a breakdown would mislead. */
+function cr_well_known(array $rows): bool
+{
+    $v = array_column($rows, 'people', 'key');
+    return (int) array_sum($v) > 0 && (int) ($v['none'] ?? 0) * 2 <= array_sum($v);
+}
+
+/** The biggest row that is not "Not recorded", or null. */
+function cr_biggest(array $rows): ?array
+{
+    return cr_peak(array_filter($rows, static fn ($r) => ($r['key'] ?? $r['name']) !== 'none' && ($r['name'] ?? '') !== 'Not recorded'), static fn ($r) => $r['people']);
+}
+
 /** Plain paragraphs straight from the figures: the report is whole without the AI. */
 function cr_app_words(string $section, array $d, array $p): string
 {
     $s = cr_summary($d);
     $when = 'In ' . cr_period_label($p);
     $sun = static fn (array $r): ?int => $r['main'] === null ? null : $r['main'] + (int) $r['junior'];
+    $year = $p['kind'] === 'year';
     $t = [];
     switch ($section) {
+        case 'opening':
+            if (!cr_section_has_data('opening', $d)) {
+                break;
+            }
+            // The message names the two figures that matter most; At a glance has the rest.
+            $about = $s['sunday']['now'] !== null ? 'An average of ' . cr_count($s['sunday']['now'], 'person', 'people') . ' worshipped with us each Sunday' . cr_change_words($s['sunday'], $p)
+                . ((int) $s['first']['now'] > 0 ? ', and God gave us ' . cr_count($s['first']['now'], 'first timer', 'first timers') . ' to welcome' : '') . '.'
+                : ((int) $s['first']['now'] > 0 ? 'God gave us ' . cr_count($s['first']['now'], 'first timer', 'first timers') . ' to welcome.' : '');
+            return "Dear leaders,\n\nGrace and peace to you. It is my joy to present the " . ($year ? 'annual' : 'monthly') . ' report of ' . CR_CHURCH . ' for ' . cr_period_label($p) . '.'
+                . ($about !== '' ? "\n\n" . $about : '')
+                . "\n\nWe thank God for every person He brought to us, and for the workers who served faithfully. We commit the " . ($year ? 'year' : 'month') . ' ahead to Him, and we ask for your prayers and counsel.';
+        case 'ahead':
+            $points = cr_ahead_points($d);
+            return $points === [] ? '' : 'From the figures in this report, these are our priorities for the ' . ($year ? 'year' : 'month') . " ahead.\n\n" . implode("\n\n", $points);
+        case 'people':
+            $who = array_filter($d['people'], static fn ($r) => (int) $r['people'] > 0);
+            if ($n = (int) cr_sum($d['people'], 'people')) {
+                $parts = array_map(static fn ($r) => cr_n($r['people']) . ' ' . ((int) $r['people'] === 1 ? rtrim(lcfirst($r['label']), 's') : lcfirst($r['label'])), array_values($who));
+                $last = array_pop($parts);
+                $t[] = cr_count($n, 'person is', 'people are') . ' on our register: ' . ($parts === [] ? '' : implode(', ', $parts) . ' and ') . $last . '.';
+            }
+            if ($g = (int) cr_sum($d['growth'], 'people')) {
+                $t[] = cr_count($g, 'person was', 'people were') . ' added to ' . ($t === [] ? 'our register ' : 'it ') . lcfirst($when) . '.';
+            }
+            $g = array_column($d['gender'], 'people', 'key');
+            if (cr_well_known($d['gender'])) {
+                $t[] = cr_n((int) $g['female']) . ' are women and ' . cr_n((int) $g['male']) . ' are men' . ((int) $g['none'] > 0 ? ', where it is recorded' : '') . '.';
+            }
+            if (cr_well_known($d['ages']) && $top = cr_biggest($d['ages'])) {
+                $t[] = 'The largest age group is ' . lcfirst($top['label']) . ', with ' . cr_count($top['people'], 'person', 'people') . '.';
+            }
+            break;
         case 'summary':
             if ($s['sunday']['now'] !== null) {
                 $t[] = $when . ', an average of ' . cr_n($s['sunday']['now']) . ' people worshipped with us each Sunday' . cr_change_words($s['sunday'], $p) . '.';
             }
-            if ($s['first']['now'] !== null) {
+            if ((int) $s['first']['now'] > 0) {
                 $t[] = 'We welcomed ' . cr_count($s['first']['now'], 'first timer', 'first timers') . cr_change_words($s['first'], $p)
-                    . ($s['second']['now'] !== null ? ', and ' . cr_count($s['second']['now'], 'person', 'people') . ' came back for a second Sunday' : '') . '.';
+                    . ((int) $s['second']['now'] > 0 ? ', and ' . cr_count($s['second']['now'], 'person', 'people') . ' came back for a second Sunday' : '') . '.';
             }
             if ($s['events']['now'] > 0) {
                 $t[] = cr_count($s['events']['now'], 'event was held', 'events were held') . ' beside our regular services.';
             }
             if ((int) $s['souls']['now'] > 0) {
                 $t[] = 'Our outreach teams met ' . cr_count($s['souls']['now'], 'person', 'people') . '.';
+            }
+            if ((int) $s['workers']['now'] > 0) {
+                $t[] = cr_count($s['workers']['now'], 'person serves', 'people serve') . ' in our departments' . ((int) $s['members']['now'] > 0 ? ', and ' . cr_count($s['members']['now'], 'member and worker is', 'members and workers are') . ' on our register' : '') . '.';
+            } elseif ((int) $s['members']['now'] > 0) {
+                $t[] = cr_count($s['members']['now'], 'member and worker is', 'members and workers are') . ' on our register.';
             }
             break;
         case 'attendance':
@@ -419,6 +552,11 @@ function cr_app_words(string $section, array $d, array $p): string
             if ($s['midweek']['now'] !== null) {
                 $t[] = 'Midweek services averaged ' . cr_n($s['midweek']['now']) . cr_change_words($s['midweek'], $p) . '.';
             }
+            // A year that starts part way says so, before anyone reads the gap as nobody coming.
+            $kept = cr_filled($d['attendance'], ['main', 'junior', 'midweek']);
+            if ($year && $kept !== [] && $kept[0]['key'] !== $d['attendance'][0]['key']) {
+                $t[] = 'These figures begin in ' . cr_row_name($kept[0], $p) . ', the first month attendance was recorded in the app.';
+            }
             break;
         case 'services':
             $rows = cr_filled($d['services'], ['two']);
@@ -433,16 +571,19 @@ function cr_app_words(string $section, array $d, array $p): string
             if ($s['first']['now'] !== null) {
                 $t[] = 'We welcomed ' . cr_count($s['first']['now'], 'first timer', 'first timers') . cr_change_words($s['first'], $p) . '.';
             }
-            if ((int) ($j['one'] ?? 0) > 0 && ($j['two'] ?? null) !== null) {
+            if ((int) ($j['one'] ?? 0) > 0 && (int) ($j['two'] ?? 0) > 0) {
                 $t[] = 'Of those, ' . cr_n($j['two']) . ' (' . round($j['two'] * 100 / $j['one']) . '%) came a second Sunday'
                     . ((int) ($j['four'] ?? 0) > 0 ? ' and ' . cr_n($j['four']) . ' have come four times or more' : '') . '.';
             }
             if ($top = cr_peak($d['newcomers'], static fn ($r) => $r['first'])) {
                 $t[] = 'Most first timers came in ' . cr_row_name($top, $p) . ' (' . cr_n($top['first']) . ').';
             }
+            if ($top = cr_biggest($d['sources'])) {
+                $t[] = 'How most of them reached us: ' . lcfirst($top['name']) . ' (' . cr_n($top['people']) . ').';
+            }
             $f = array_column($d['followup'], 'people', 'key');
             if ((int) ($f['spoken'] ?? 0) > 0) {
-                $t[] = 'Follow-up is completed for ' . cr_n($f['spoken']) . '.';
+                $t[] = 'Follow-up is completed for ' . cr_n($f['spoken']) . ((int) ($f['open'] ?? 0) > 0 ? ' and in progress for ' . cr_n($f['open']) : '') . '.';
             }
             break;
         case 'events':
@@ -451,11 +592,17 @@ function cr_app_words(string $section, array $d, array $p): string
                 if ($top = cr_peak($d['events'], static fn ($r) => $r['people'])) {
                     $t[] = 'The best attended was ' . $top['title'] . ', with ' . cr_n($top['people']) . ' people.';
                 }
+                if ($n = (int) cr_sum($d['events'], 'registered')) {
+                    $t[] = cr_count($n, 'person', 'people') . ' registered ahead.';
+                }
             }
             break;
         case 'workers':
-            if ($s['workers']['now'] !== null) {
+            if ((int) $s['workers']['now'] > 0) {
                 $t[] = cr_count($s['workers']['now'], 'person serves', 'people serve') . ' in ' . cr_count(count($d['departments']), 'department', 'departments') . '. Someone in two departments is counted once.';
+                if ($top = cr_biggest($d['departments'])) {
+                    $t[] = 'The largest is ' . $top['name'] . ', with ' . cr_n($top['people']) . '.';
+                }
             }
             if ($d['trainings'] !== []) {
                 $t[] = 'In our trainings, ' . cr_count((int) cr_sum($d['trainings'], 'enrolled'), 'person joined a class', 'places were taken')

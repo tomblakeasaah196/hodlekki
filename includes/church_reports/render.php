@@ -51,7 +51,7 @@ function cr_tiles(array $s, array $p): string
     foreach (['sunday' => 'Sunday average', 'first' => 'First timers', 'second' => 'Came a 2nd time', 'midweek' => 'Midweek average',
         'events' => 'Events held', 'souls' => 'People reached', 'workers' => 'Workers', 'members' => 'Members on record'] as $k => $label) {
         $m = $s[$k];
-        if ($m['now'] === null) {
+        if ($m['now'] === null || ($m['now'] === 0 && !$m['before'])) {   // none, and none before to compare: not a headline
             continue;
         }
         $b = cr_period_before($p);
@@ -81,6 +81,13 @@ function cr_section_figures(string $key, array $d, array $p, string $mode): stri
     switch ($key) {
         case 'summary':
             return cr_tiles($s, $p);
+
+        case 'people':
+            $bars = static fn (string $title, string $t): string => cr_sum($d[$t], 'people')
+                ? cr_chart($title, cr_chart_bars(array_values(array_map(static fn ($r) => [$r['label'], $r['people']], array_filter($d[$t], static fn ($r) => (int) $r['people'] > 0)))), $mode) : '';
+            return $bars('Who is on our register', 'people')
+                . (cr_sum($d['growth'], 'people') ? cr_chart('People added ' . $per, cr_chart_columns(array_column($d['growth'], 'label'), [['People added', $col('growth', 'people')]], ['h' => 170]), $mode) : '')
+                . (cr_well_known($d['gender']) ? $bars('Women and men', 'gender') : '') . (cr_well_known($d['ages']) ? $bars('Ages', 'ages') : '');
 
         case 'attendance':
             $html = '';
@@ -119,6 +126,9 @@ function cr_section_figures(string $key, array $d, array $p, string $mode): stri
                     $html .= cr_chart($title, cr_chart_bars(array_map(static fn ($r) => [$r['label'], $r['people']], $d[$t])), $mode);
                 }
             }
+            if (count($d['sources']) > 1) {
+                $html .= cr_chart('How they found us', cr_chart_bars(array_map(static fn ($r) => [$r['name'], $r['people']], $d['sources'])), $mode);
+            }
             $rows = cr_filled($d['newcomers'], ['first', 'second', 'third']);
             return $html . ($rows === [] ? '' : cr_table('First timers ' . $per, ['label' => [$when, false], 'first' => ['1st Sunday', true], 'second' => ['2nd time', true], 'third' => ['3rd time', true]], $rows));
 
@@ -128,7 +138,8 @@ function cr_section_figures(string $key, array $d, array $p, string $mode): stri
             $html = count($top) > 1 ? cr_chart(count($top) > 8 ? 'The eight best attended' : 'Attendance at each event',
                 cr_chart_bars(array_map(static fn ($e) => [$e['title'], $e['people']], array_slice($top, 0, 8)), ['left' => 250]), $mode) : '';
             $rows = array_map(static fn ($e) => ['date' => $e['date'] ? date('j M', strtotime($e['date'])) : null] + $e, $d['events']);
-            return $html . ($rows === [] ? '' : cr_table('Every event', ['date' => ['Date', false, true], 'title' => ['Event', false], 'type' => ['Kind', false], 'people' => ['Attendance', true]], $rows));
+            return $html . ($rows === [] ? '' : cr_table('Every event', ['date' => ['Date', false, true], 'title' => ['Event', false], 'type' => ['Kind', false]]
+                + (cr_filled($rows, ['registered']) !== [] ? ['registered' => ['Registered', true]] : []) + ['people' => ['Attendance', true]], $rows));
 
         case 'workers':
             $depts = $d['departments'];

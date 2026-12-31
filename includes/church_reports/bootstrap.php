@@ -29,6 +29,10 @@ const CR_CHURCH = 'Household of David, Lekki Centre';
  * can be added to and taken from. Column types: int, text, date, long.
  */
 const CR_TABLES = [
+    'people' => ['title' => 'Who is on our register', 'section' => 'people', 'kind' => 'fixed', 'cols' => ['people' => ['People', 'int']]],
+    'gender' => ['title' => 'Women and men', 'section' => 'people', 'kind' => 'fixed', 'cols' => ['people' => ['People', 'int']]],
+    'ages' => ['title' => 'Ages', 'section' => 'people', 'kind' => 'fixed', 'cols' => ['people' => ['People', 'int']]],
+    'growth' => ['title' => 'Added to the register', 'section' => 'people', 'kind' => 'fixed', 'cols' => ['people' => ['People added', 'int']]],
     'attendance' => ['title' => 'Attendance', 'section' => 'attendance', 'kind' => 'fixed',
         'cols' => ['sundays' => ['Sundays held', 'int'], 'main' => ['Main church, average', 'int'], 'junior' => ['Junior Church, average', 'int'],
             'midweeks' => ['Midweeks held', 'int'], 'midweek' => ['Midweek, average', 'int']]],
@@ -40,8 +44,10 @@ const CR_TABLES = [
         'cols' => ['first' => ['1st Sunday', 'int'], 'second' => ['Came a 2nd time', 'int'], 'third' => ['Came a 3rd time', 'int']]],
     'journey' => ['title' => 'How many stayed', 'section' => 'newcomers', 'kind' => 'fixed', 'cols' => ['people' => ['People', 'int']]],
     'followup' => ['title' => 'Follow-up', 'section' => 'newcomers', 'kind' => 'fixed', 'cols' => ['people' => ['People', 'int']]],
+    'sources' => ['title' => 'How they found us', 'section' => 'newcomers', 'kind' => 'list',
+        'cols' => ['name' => ['How', 'text'], 'people' => ['First timers', 'int']]],
     'events' => ['title' => 'Events', 'section' => 'events', 'kind' => 'list',
-        'cols' => ['date' => ['Date', 'date'], 'title' => ['Event', 'text'], 'type' => ['Kind', 'text'], 'people' => ['Attendance', 'int']]],
+        'cols' => ['date' => ['Date', 'date'], 'title' => ['Event', 'text'], 'type' => ['Kind', 'text'], 'registered' => ['Registered', 'int'], 'people' => ['Attendance', 'int']]],
     'departments' => ['title' => 'Departments', 'section' => 'workers', 'kind' => 'list',
         'cols' => ['name' => ['Department', 'text'], 'people' => ['Workers', 'int']]],
     'trainings' => ['title' => 'Trainings', 'section' => 'workers', 'kind' => 'list',
@@ -63,10 +69,11 @@ const CR_TOTALS = [
     'new_members' => ['New members', false], 'testimonies' => ['Testimonies shared', false],
 ];
 
-/** The report's sections, in order: [heading, does it have words of its own?]. */
+/** The report's sections, in order, with the heading each starts with. */
 const CR_SECTIONS = [
     'opening' => "Pastor's message",
     'summary' => 'At a glance',
+    'people' => 'Our people',
     'attendance' => 'Attendance',
     'services' => 'First and second service',
     'newcomers' => 'First timers',
@@ -78,8 +85,11 @@ const CR_SECTIONS = [
     'ahead' => 'Looking ahead',
 ];
 
-/** Sections only a person can write: the app and the AI leave them alone. */
-const CR_HAND_SECTIONS = ['opening', 'ahead'];
+/**
+ * Raise this when cr_figures() learns to count something new: a report made
+ * with an older number is counted again when it is next opened (cr_current()).
+ */
+const CR_FIGURES_V = 2;
 
 function cr_ready(PDO $pdo): bool
 {
@@ -106,6 +116,18 @@ function cr_period(string $kind, string $value, string $today): ?array
         return null;
     }
     return $p['start'] <= $today ? $p : null;
+}
+
+/**
+ * The period somebody opening New report most likely wants: the one that has
+ * just ended, until the new one is well under way. On 1 January that is last
+ * year, not a year with one day in it.
+ * @return array{kind:string, start:string, end:string}
+ */
+function cr_period_usual(string $kind, string $today): array
+{
+    $now = cr_period($kind, substr($today, 0, $kind === 'year' ? 4 : 7), $today);
+    return ($kind === 'year' ? (int) substr($today, 5, 2) <= 6 : (int) substr($today, 8, 2) <= 20) ? cr_period_before($now) : $now;
 }
 
 /** The year, or the month, just before. */
