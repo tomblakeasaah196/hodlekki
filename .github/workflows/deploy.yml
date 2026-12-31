@@ -310,6 +310,21 @@ jobs:
           fi
           php tests/our_sermons/listen.php
 
+      - name: Church Reports tests
+        run: |
+          set -euo pipefail
+
+          # No MySQL, no network (a fake Gemini): what the Headquarters report
+          # counts, typed figures surviving a refresh, the version lock, what
+          # the AI is told (never a name) and which answers are refused, on
+          # SQLite built from the real migration. It prints SKIP and exits 0
+          # without pdo_sqlite, so refuse to run without it.
+          if ! php -r 'exit(extension_loaded("pdo_sqlite") ? 0 : 1);'; then
+            echo "::error::pdo_sqlite is missing — the Church Reports tests would be skipped"
+            exit 1
+          fi
+          php tests/church_reports/run.php
+
       - name: Dashboard numbers and sign-in tests
         run: |
           set -euo pipefail

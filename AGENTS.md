@@ -1355,6 +1355,12 @@ after `includes/db.php`), ported from bureau.lpc.cm's Courrier. Tests: `php test
   every redirect checked) and at most 3 tries. It never writes the title, preacher or date preached, and the
   summary and key points name nobody and never repeat the title (asked in the prompt, then enforced by
   `our_sermons_ai_unname()`: people in the Bible may stay). Usage rows carry no text. The /privacy line about sermon recordings must stay true.
+- **Church Reports' AI words are the fourth written exception** (owner, 31 Dec 2026: "Option A. Anonymized where
+  possible"): `includes/church_reports/ai.php` sends Gemini ONLY totals, percentages and church event titles
+  (`cr_facts()` is all that leaves). Never a person's name, phone, a testimony, a department's name, anything typed
+  into the words, or money. `cr_safe_title()` turns family occasions and titles naming someone on record into a
+  plain word. A paragraph with a figure that is not in the facts is refused. Daily cap `REPORTS_AI_DAILY_TOKENS`
+  (default 200,000), metered in `church_report_ai_requests` without text. The /privacy line must stay true.
 ## Congregation: a person's details and reaching them (added 2026-11-13)
 
 A row in the register (or a name in a KPI drawer, or a person picked in Ctrl+K:
@@ -1729,6 +1735,29 @@ sermons: the listening page" in `assets/ui/src/app.css`, and
   member's `{{…}}` never becomes a merge field.
 - Degrade before the migration: `our_sermon_listen_ready()`, else
   `FEATURE_NOT_READY`. SQL stays portable to SQLite.
+
+## Church Reports (added 2026-12-31)
+
+The monthly and yearly report the Pastor sends to the Headquarters: `modules/church_reports/` (list, the report,
+its worksheet with `&edit=1`), `api/church_reports_api.php` (create, save, refresh, write, delete),
+`api/church_reports_pdf.php`, and the code in `includes/church_reports/` (`bootstrap.php` is the entry point and
+says what each file does). Schema `20261231120000_church_reports.sql`, permissions
+`20261231120100_perm_church_reports.sql` (module `church_reports`: the pastor roles on day one). Tests:
+`php tests/church_reports/run.php` (CI).
+
+- **Counted and typed are kept apart**: `figures` is what the app counted, `edits` only what a person typed over it.
+  Refresh recounts and never touches `edits`. A list somebody edited (events, departments, trainings, testimonies) is
+  theirs whole. Every write names its `version`; an old one is refused.
+- **Unknown is null and prints as a dash, never 0.** A Sunday nobody was marked on was not recorded. A percentage
+  needs at least 10 in the period before.
+- **Ask each number the way its module does**: Sundays through `dash_sunday_counts()`, visits through
+  `assim_attendance_union_sql()`, workers through `dash_workforce()`. Do not add a second way to count.
+  `cr_rows()` forgives only a missing table or column; any other failure must stop the report.
+- **No money and no personal details in it** (owner, 31 Dec 2026). Testimonies are public ones, unsigned.
+- **Never mix `users.spiritual_status` and `user_status_history` in one COALESCE / IN**: their collations can differ
+  and MariaDB refuses. `cr_status_sql()` shows how.
+- **One markup, two looks**: `render.php` prints for the screen (`cr-*` in `assets/ui/src/app.css`, strict CSP: no
+  `style=`) and for dompdf (`cr_pdf_css()`). Change both, then look at a rendered PDF. Fonts: `assets/fonts/report/`.
 
 ## Common pitfalls spotted during onboarding
 

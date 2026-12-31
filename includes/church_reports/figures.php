@@ -1,0 +1,440 @@
+<?php
+// /includes/church_reports/figures.php
+//
+// What the app counted in a period, asked the way the module that owns each
+// number asks it:
+//   Sunday, midweek   dash_sunday_counts(): one per person per day, QR guests,
+//                     and Junior Church beside main church
+//   first timers      people's Sundays, assim_attendance_union_sql()
+//   workers           the Departments roster, not the 'Worker' label
+//   outreach          reach_leads, with Reach's own funnel stages
+// Only totals leave here: no name of a person is ever read into a report.
+// Portable SQL (tests/church_reports/run.php runs it on SQLite); dates come in
+// from PHP. A module whose tables are missing gives nulls or no rows.
+
+/** Event kinds the Events section leaves out: the services, and small regular meetings. */
+const CR_NOT_EVENTS = ['Sunday_Service', 'Midweek_Service', 'Tribe_Meeting', 'Department_Meeting', 'Academy_Class'];
+const CR_EVENTS_MAX = 60;
+const CR_TESTIMONIES_MAX = 3;
+const CR_TESTIMONY_CHARS = 420;
+
+function cr_avg(array $values): ?int
+{
+    return $values === [] ? null : (int) round(array_sum($values) / count($values));
+}
+
+function cr_marks(array $list): string
+{
+    return implode(',', array_fill(0, count($list), '?'));
+}
+
+/**
+ * All rows of a query, or [] where MySQL says a table or column it needs is
+ * not there yet. Any other failure is thrown: a report must never be made
+ * with figures quietly missing.
+ */
+function cr_rows(PDO $pdo, string $sql, array $params = []): array
+{
+    try {
+        $st = $pdo->prepare($sql);
+        $st->execute($params);
+        return $st->fetchAll(PDO::FETCH_ASSOC);
+    } catch (PDOException $e) {
+        if (!in_array((string) $e->getCode(), ['42S02', '42S22'], true)) {
+            throw $e;
+        }
+        error_log('[church-reports] ' . $e->getMessage());
+        return [];
+    }
+}
+
+/**
+ * Each day in [from, to] a service of $category was recorded:
+ * ['2026-12-06' => ['church' => 254, 'junior' => 51 or null when not taken]].
+ * A day with nobody marked is left out: it was not recorded, not empty.
+ */
+function cr_service_days(PDO $pdo, string $category, string $from, string $to): array
+{
+    $dates = array_map(static fn ($r) => substr((string) $r['d'], 0, 10), cr_rows($pdo,
+        "SELECT DISTINCT DATE(event_date) AS d FROM events
+          WHERE REPLACE(event_category, ' ', '_') = ? AND DATE(event_date) BETWEEN ? AND ? ORDER BY d", [$category, $from, $to]));
+    $out = [];
+    foreach (dash_sunday_counts($pdo, $dates, $category) as $day => $c) {
+        if ($c['church'] > 0) {
+            $out[$day] = ['church' => $c['church'], 'junior' => $c['junior_state'] === 'taken' ? $c['junior'] : null];
+        }
+    }
+    return $out;
+}
+
+/** People at each event, main church: [event id => people]. */
+function cr_event_people(PDO $pdo, array $ids): array
+{
+    $ids = array_values(array_unique(array_map('intval', $ids)));
+    if ($ids === []) {
+        return [];
+    }
+    $in = cr_marks($ids);
+    $out = array_fill_keys($ids, 0);
+    foreach (cr_rows($pdo, "SELECT t.event_id, COUNT(*) AS n FROM (
+            SELECT event_id, user_id FROM attendance WHERE status = 'Present' AND user_id IS NOT NULL AND event_id IN ($in)
+            UNION SELECT event_id, user_id FROM checkins WHERE user_id IS NOT NULL AND event_id IN ($in)) t GROUP BY t.event_id",
+        array_merge($ids, $ids)) as $r) {
+        $out[(int) $r['event_id']] += (int) $r['n'];
+    }
+    foreach (cr_rows($pdo, "SELECT event_id, COUNT(DISTINCT NULLIF(TRIM(phone), '')) AS phones,
+                   SUM(CASE WHEN phone IS NULL OR TRIM(phone) = '' THEN 1 ELSE 0 END) AS no_phone
+              FROM checkins WHERE user_id IS NULL AND event_id IN ($in) GROUP BY event_id", $ids) as $r) {
+        $out[(int) $r['event_id']] += (int) $r['phones'] + (int) $r['no_phone'];
+    }
+    return $out;
+}
+
+/** Days with two Sunday services: [day => [people at the 1st, people at the 2nd]]. */
+function cr_double_sundays(PDO $pdo, string $from, string $to): array
+{
+    $byDay = [];
+    foreach (cr_rows($pdo, "SELECT id, DATE(event_date) AS d FROM events WHERE REPLACE(event_category, ' ', '_') = 'Sunday_Service'
+                             AND DATE(event_date) BETWEEN ? AND ? ORDER BY event_date, id", [$from, $to]) as $r) {
+        $byDay[substr((string) $r['d'], 0, 10)][] = (int) $r['id'];
+    }
+    $byDay = array_filter($byDay, static fn (array $ids): bool => count($ids) > 1);
+    $people = cr_event_people($pdo, array_merge(...array_values($byDay)));
+    $out = [];
+    foreach ($byDay as $day => $ids) {
+        // An event nobody was marked at is a duplicate, not a second service.
+        $held = array_values(array_filter(array_map(static fn (int $id): int => $people[$id] ?? 0, $ids)));
+        if (count($held) >= 2) {
+            $out[$day] = [$held[0], $held[1]];
+        }
+    }
+    return $out;
+}
+
+/**
+ * "Their status was one of $in" before the first change in their history that
+ * $after picks (ladder_status_at_sql()'s rule), or is now when there is none.
+ * Two conditions, not one COALESCE: the two columns' collations differ, and
+ * MariaDB refuses to compare the mix. $after is used twice, so are its values.
+ */
+function cr_status_sql(PDO $pdo, string $in, string $after = ''): string
+{
+    return ladder_ready($pdo)
+        ? "((SELECT h.from_status FROM user_status_history h WHERE h.user_id = u.id $after ORDER BY h.changed_at, h.id LIMIT 1) IN ($in)
+            OR (u.spiritual_status IN ($in) AND NOT EXISTS (SELECT 1 FROM user_status_history h WHERE h.user_id = u.id $after)))"
+        : "u.spiritual_status IN ($in)";
+}
+
+/**
+ * Every newcomer's Sundays up to $to, oldest first: [user id => [day, …]].
+ * A newcomer is someone who started as a timer (before the Sunday ladder or a
+ * screen moved them on) or whom Embrace followed up; their first recorded
+ * Sunday is the day they were a first timer.
+ */
+function cr_newcomer_sundays(PDO $pdo, string $to): array
+{
+    $started = cr_status_sql($pdo, "'1st_Timer', '2nd_Timer', '3rd_Timer'");
+    $embrace = ladder_probe($pdo, 'SELECT visitor_id FROM embrace_followups LIMIT 0')
+        ? 'OR EXISTS (SELECT 1 FROM embrace_followups f WHERE f.visitor_id = u.id)' : '';
+    $out = [];
+    foreach (cr_rows($pdo, 'SELECT x.user_id, x.attended_on FROM ' . assim_attendance_union_sql([DASH_SUNDAY_CATEGORY]) . " x
+                             JOIN users u ON u.id = x.user_id
+                            WHERE x.attended_on <= ? AND ($started $embrace)
+                            ORDER BY x.user_id, x.attended_on", [$to . ' 23:59:59']) as $r) {
+        $out[(int) $r['user_id']][substr((string) $r['attended_on'], 0, 10)] = true;
+    }
+    return array_map('array_keys', $out);
+}
+
+/** Where follow-up stands for these people, from each one's latest follow-up. */
+function cr_followup_states(PDO $pdo, array $ids): ?array
+{
+    if (!ladder_probe($pdo, 'SELECT visitor_id FROM embrace_followups LIMIT 0')) {
+        return null;
+    }
+    $out = ['spoken' => 0, 'open' => 0, 'unreachable' => 0, 'none' => count($ids)];
+    foreach (array_chunk($ids, 500) as $chunk) {
+        foreach (cr_rows($pdo, 'SELECT f.status FROM embrace_followups f JOIN (SELECT MAX(id) AS id FROM embrace_followups
+                                 WHERE visitor_id IN (' . cr_marks($chunk) . ') GROUP BY visitor_id) l ON l.id = f.id', $chunk) as $r) {
+            $out['none']--;
+            $out[['Completed' => 'spoken', 'Unreachable' => 'unreachable'][$r['status']] ?? 'open']++;
+        }
+    }
+    return $out;
+}
+
+/** Church events and Special Events in the period, oldest first. */
+function cr_events(PDO $pdo, string $from, string $to): array
+{
+    $rows = cr_rows($pdo, "SELECT id, title, event_category, DATE(event_date) AS d FROM events
+                            WHERE REPLACE(event_category, ' ', '_') NOT IN (" . cr_marks(CR_NOT_EVENTS) . ')
+                              AND DATE(event_date) BETWEEN ? AND ? ORDER BY event_date, id', array_merge(CR_NOT_EVENTS, [$from, $to]));
+    $people = cr_event_people($pdo, array_column($rows, 'id'));
+    $out = [];
+    foreach ($rows as $r) {
+        $out[] = ['date' => substr((string) $r['d'], 0, 10), 'title' => trim((string) $r['title']),
+            'type' => $r['event_category'] === 'Workers_Meeting' ? "Workers' Meeting" : trim(str_replace('_', ' ', (string) $r['event_category'])),
+            'people' => ($people[(int) $r['id']] ?? 0) ?: null];
+    }
+    if (ladder_probe($pdo, 'SELECT starts_at FROM se_events LIMIT 0')) {
+        foreach (cr_rows($pdo, "SELECT e.title, DATE(e.starts_at) AS d,
+                    (SELECT COUNT(DISTINCT c.registration_id) FROM se_checkins c WHERE c.event_id = e.id AND c.is_test = 0) AS n
+                   FROM se_events e WHERE e.status IN ('published', 'archived') AND DATE(e.starts_at) BETWEEN ? AND ?", [$from, $to]) as $r) {
+            $day = substr((string) $r['d'], 0, 10);
+            $twin = null;   // the same night is often in Events too: keep one, with the fuller count
+            foreach ($out as $i => $o) {
+                if ($o['date'] === $day && mb_strtolower($o['title']) === mb_strtolower(trim((string) $r['title']))) {
+                    $twin = $i;
+                }
+            }
+            if ($twin !== null) {
+                $out[$twin]['people'] = max((int) $out[$twin]['people'], (int) $r['n']) ?: null;
+                continue;
+            }
+            $out[] = ['date' => $day, 'title' => trim((string) $r['title']), 'type' => 'Special Event', 'people' => (int) $r['n'] ?: null];
+        }
+        usort($out, static fn ($a, $b) => $a['date'] <=> $b['date']);
+    }
+    return $out;
+}
+
+/**
+ * Workers at the end of the period: [people, [[name, people], …]]. The live
+ * roster when its ministry year covers that day (or none does), else the
+ * roster kept for the year that did.
+ */
+function cr_workers(PDO $pdo, string $end, bool $past = false): ?array
+{
+    $years = ladder_probe($pdo, 'SELECT ministry_year_id FROM user_departments LIMIT 0')
+        ? cr_rows($pdo, 'SELECT id, is_active FROM ministry_years WHERE start_date <= ? AND end_date >= ? ORDER BY is_active DESC, id DESC LIMIT 1', [$end, $end]) : [];
+    if ($years === [] || (int) $years[0]['is_active'] === 1) {
+        // The live roster says nothing about an earlier period.
+        return $past ? null : [dash_workforce($pdo), array_map(static fn ($d) => ['name' => $d['name'], 'people' => $d['people']], dash_workforce_by_department($pdo))];
+    }
+    $id = (int) $years[0]['id'];
+    $rows = cr_rows($pdo, "SELECT d.name, COUNT(DISTINCT ud.user_id) AS people FROM user_departments ud JOIN departments d ON d.id = ud.department_id
+                            WHERE ud.ministry_year_id = ? AND ud.roster_status = 'Active' GROUP BY d.id, d.name ORDER BY people DESC, d.name", [$id]);
+    $n = cr_rows($pdo, "SELECT COUNT(DISTINCT user_id) AS n FROM user_departments WHERE ministry_year_id = ? AND roster_status = 'Active'", [$id]);
+    return $rows === [] ? null : [(int) $n[0]['n'], array_map(static fn ($r) => ['name' => (string) $r['name'], 'people' => (int) $r['people']], $rows)];
+}
+
+/** People who are Member, Worker or Pastor at the end of $day, and still with us. Null when their history does not reach back. */
+function cr_members(PDO $pdo, string $day, string $today): ?int
+{
+    if ($day < $today) {
+        $first = ladder_ready($pdo) ? cr_rows($pdo, 'SELECT MIN(changed_at) AS d FROM user_status_history') : [];
+        if ($first === [] || $first[0]['d'] === null || substr((string) $first[0]['d'], 0, 10) > $day) {
+            return null;
+        }
+    }
+    $status = cr_status_sql($pdo, "'Member', 'Worker', 'Pastor'", 'AND DATE(h.changed_at) > ?');
+    $left = ladder_probe($pdo, 'SELECT attendance_status FROM users LIMIT 0')
+        ? "AND COALESCE(u.attendance_status, '') NOT IN ('Relocated', 'Attends_Another_Church')" : '';
+    $r = cr_rows($pdo, "SELECT COUNT(*) AS n FROM users u WHERE DATE(u.created_at) <= ? AND $status $left",
+        array_merge([$day], ladder_ready($pdo) ? [$day, $day] : []));
+    return $r === [] ? null : (int) $r[0]['n'];
+}
+
+/** People who became a Member in the period; null when the status history starts after it did. */
+function cr_new_members(PDO $pdo, string $from, string $to): ?int
+{
+    if (!ladder_ready($pdo)) {
+        return null;
+    }
+    $first = cr_rows($pdo, 'SELECT MIN(changed_at) AS d FROM user_status_history');
+    if ($first === [] || $first[0]['d'] === null || substr((string) $first[0]['d'], 0, 10) > $from) {
+        return null;
+    }
+    $r = cr_rows($pdo, "SELECT COUNT(DISTINCT user_id) AS n FROM user_status_history WHERE to_status = 'Member'
+                         AND from_status NOT IN ('Worker', 'Pastor') AND DATE(changed_at) BETWEEN ? AND ?", [$from, $to]);
+    return (int) ($r[0]['n'] ?? 0);
+}
+
+/** @return list<array{title:string, enrolled:int, completed:int}> */
+function cr_trainings(PDO $pdo, string $from, string $to): array
+{
+    if (!ladder_probe($pdo, 'SELECT completed_at FROM training_enrolments LIMIT 0')) {
+        return [];
+    }
+    return array_map(static fn ($r) => ['title' => (string) $r['title'], 'enrolled' => (int) $r['enrolled'], 'completed' => (int) $r['completed']],
+        cr_rows($pdo, "SELECT s.* FROM (SELECT t.id, t.title,
+                    SUM(CASE WHEN DATE(e.created_at) BETWEEN ? AND ? THEN 1 ELSE 0 END) AS enrolled,
+                    SUM(CASE WHEN e.completed_at IS NOT NULL AND DATE(e.completed_at) BETWEEN ? AND ? THEN 1 ELSE 0 END) AS completed
+                  FROM trainings t JOIN training_enrolments e ON e.training_id = t.id
+                 WHERE e.status <> 'withdrawn' GROUP BY t.id, t.title) s
+                WHERE s.enrolled > 0 OR s.completed > 0 ORDER BY s.enrolled DESC, s.title", [$from, $to, $from, $to]));
+}
+
+/** Reach's funnel for people met in the period, and each day's count; null without Reach. */
+function cr_outreach(PDO $pdo, string $from, string $to): ?array
+{
+    if (!ladder_probe($pdo, 'SELECT pushed_to_embrace_at FROM reach_leads LIMIT 0')) {
+        return null;
+    }
+    $days = [];
+    foreach (cr_rows($pdo, 'SELECT DATE(created_at) AS d, COUNT(*) AS n FROM reach_leads WHERE DATE(created_at) BETWEEN ? AND ? GROUP BY DATE(created_at)', [$from, $to]) as $r) {
+        $days[substr((string) $r['d'], 0, 10)] = (int) $r['n'];
+    }
+    $f = cr_rows($pdo, "SELECT COUNT(*) AS met,
+               SUM(CASE WHEN EXISTS (SELECT 1 FROM reach_follow_ups f WHERE f.lead_id = l.id AND f.outcome = 'Reached') THEN 1 ELSE 0 END) AS spoken,
+               SUM(CASE WHEN l.will_attend_church = 1 OR EXISTS (SELECT 1 FROM reach_follow_ups f WHERE f.lead_id = l.id AND f.outcome = 'Promised_Church') THEN 1 ELSE 0 END) AS promised,
+               SUM(CASE WHEN l.pushed_to_embrace_at IS NOT NULL THEN 1 ELSE 0 END) AS came
+          FROM reach_leads l WHERE DATE(l.created_at) BETWEEN ? AND ?", [$from, $to]);
+    return ['days' => $days, 'funnel' => array_map('intval', $f[0] ?? ['met' => 0, 'spoken' => 0, 'promised' => 0, 'came' => 0])];
+}
+
+/** Published testimonies: how many, and up to three public ones to quote, unsigned. */
+function cr_testimonies(PDO $pdo, string $from, string $to): array
+{
+    if (!ladder_probe($pdo, 'SELECT privacy_level FROM testimonies LIMIT 0')) {
+        return [null, []];
+    }
+    $n = cr_rows($pdo, "SELECT COUNT(*) AS n FROM testimonies WHERE status = 'Published' AND DATE(created_at) BETWEEN ? AND ?", [$from, $to]);
+    $quotes = [];
+    foreach (cr_rows($pdo, "SELECT content_text FROM testimonies WHERE status = 'Published' AND privacy_level = 'Public'
+                             AND content_text IS NOT NULL AND DATE(created_at) BETWEEN ? AND ?
+                             ORDER BY is_selected_for_service DESC, created_at DESC LIMIT 20", [$from, $to]) as $r) {
+        $text = html_entity_decode(strip_tags((string) preg_replace('~<(br|/p|/li)\b[^>]*>~i', ' ', (string) $r['content_text'])), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $text = trim((string) preg_replace('/\s+/u', ' ', $text));
+        if (mb_strlen($text) > CR_TESTIMONY_CHARS) {
+            $text = rtrim((string) preg_replace('/\s+\S*$/u', '', mb_substr($text, 0, CR_TESTIMONY_CHARS)), ' ,;:') . '…';
+        }
+        if ($text !== '') {
+            $quotes[] = ['text' => $text, 'by' => 'A church member'];
+        }
+        if (count($quotes) === CR_TESTIMONIES_MAX) {
+            break;
+        }
+    }
+    return [(int) ($n[0]['n'] ?? 0), $quotes];
+}
+
+/** The attendance, first-timer and outreach figures of a period, per bucket and overall. */
+function cr_core(PDO $pdo, array $p, string $today): array
+{
+    $to = min($p['end'], $today);
+    $sundays = cr_service_days($pdo, DASH_SUNDAY_CATEGORY, $p['start'], $to);
+    $midweeks = cr_service_days($pdo, 'Midweek_Service', $p['start'], $to);
+    $doubles = cr_double_sundays($pdo, $p['start'], $to);
+    $people = cr_newcomer_sundays($pdo, $to);
+    $reach = cr_outreach($pdo, $p['start'], $to);
+
+    $attendance = $services = $newcomers = $outreach = [];
+    foreach (cr_buckets($p) as $b) {
+        $in = static fn (string $day): bool => $day >= $b['from'] && $day <= $b['to'];
+        $s = array_filter($sundays, $in, ARRAY_FILTER_USE_KEY);
+        $m = array_filter($midweeks, $in, ARRAY_FILTER_USE_KEY);
+        $d = array_filter($doubles, $in, ARRAY_FILTER_USE_KEY);
+        $row = ['key' => $b['key'], 'label' => $b['label']];
+        $attendance[] = $row + [
+            'sundays' => $s ? count($s) : null, 'main' => cr_avg(array_column($s, 'church')),
+            'junior' => cr_avg(array_filter(array_column($s, 'junior'), static fn ($v) => $v !== null)),
+            'midweeks' => $m ? count($m) : null,
+            'midweek' => cr_avg(array_map(static fn ($x) => $x['church'] + (int) $x['junior'], $m))];
+        $services[] = $row + ['one' => cr_avg(array_column($d, 0)), 'two' => cr_avg(array_column($d, 1))];
+        $nth = [0, 0, 0];
+        foreach ($people as $days) {
+            foreach ([0, 1, 2] as $i) {
+                $nth[$i] += isset($days[$i]) && $in($days[$i]) ? 1 : 0;
+            }
+        }
+        $newcomers[] = $row + ($s ? ['first' => $nth[0], 'second' => $nth[1], 'third' => $nth[2]] : ['first' => null, 'second' => null, 'third' => null]);
+        $outreach[] = $row + ['souls' => $reach !== null && $b['from'] <= $today
+            ? array_sum(array_filter($reach['days'], $in, ARRAY_FILTER_USE_KEY)) : null];
+    }
+    $cohort = array_filter($people, static fn (array $days): bool => $days[0] >= $p['start'] && $days[0] <= $to);
+    return compact('attendance', 'services', 'newcomers', 'outreach', 'cohort', 'reach');
+}
+
+/** An average over buckets, each weighing as many services as it had. */
+function cr_weighted(array $rows, string $value, string $weight): ?int
+{
+    $sum = $n = 0;
+    foreach ($rows as $r) {
+        if ($r[$value] !== null) {
+            $w = max(1, (int) ($r[$weight] ?? 1));
+            $sum += $r[$value] * $w;
+            $n += $w;
+        }
+    }
+    return $n === 0 ? null : (int) round($sum / $n);
+}
+
+/** A column added up; null when no row has a figure. */
+function cr_sum(array $rows, string $col): ?int
+{
+    $v = array_filter(array_column($rows, $col), static fn ($x) => $x !== null);
+    return $v === [] ? null : (int) array_sum($v);
+}
+
+/**
+ * Everything the app can count for a period: [table => rows], in the shape of
+ * CR_TABLES. Fixed rows carry 'key' and 'label'.
+ */
+function cr_figures(PDO $pdo, array $p, string $today): array
+{
+    $to = min($p['end'], $today);
+    $now = cr_core($pdo, $p, $today);
+    $pb = cr_period_before($p);
+    $was = cr_core($pdo, $pb, $today);
+    // Nothing recorded in the period before means unknown, not zero.
+    $known = cr_sum($was['attendance'], 'sundays') !== null;
+
+    $row = static fn (string $key, string $label, array $v): array => ['key' => $key, 'label' => $label] + $v;
+    $sundayOf = static fn (array $a): ?int => $a['main'] === null ? null : $a['main'] + (int) $a['junior'];
+
+    // A year is laid over the year before; a month is placed in its year so far.
+    $progress = [];
+    if ($p['kind'] === 'year') {
+        foreach ($was['attendance'] as $i => $a) {
+            $progress[] = $row(substr($a['key'], 5), $a['label'], ['sunday' => $sundayOf($a), 'first' => $was['newcomers'][$i]['first']]);
+        }
+    } else {
+        $year = cr_core($pdo, ['kind' => 'year', 'start' => substr($p['start'], 0, 4) . '-01-01', 'end' => $p['end']], $to);
+        foreach ($year['attendance'] as $i => $a) {
+            if ($a['key'] <= substr($p['start'], 0, 7)) {
+                $progress[] = $row(substr($a['key'], 5), $a['label'], ['sunday' => $sundayOf($a), 'first' => $year['newcomers'][$i]['first']]);
+            }
+        }
+    }
+
+    $held = cr_sum($now['attendance'], 'sundays') !== null;
+    $times = array_map('count', $now['cohort']);
+    $atLeast = static fn (int $n): ?int => $held ? count(array_filter($times, static fn (int $t): bool => $t >= $n)) : null;
+    $f = $held ? cr_followup_states($pdo, array_keys($now['cohort'])) : null;
+    $events = cr_events($pdo, $p['start'], $to);
+    $eventsBefore = count(cr_events($pdo, $pb['start'], $pb['end']));
+    $workers = cr_workers($pdo, $to);
+    $workersBefore = cr_workers($pdo, $pb['end'], true);
+    [$told, $quotes] = cr_testimonies($pdo, $p['start'], $to);
+    [$toldBefore] = cr_testimonies($pdo, $pb['start'], $pb['end']);
+    $funnel = $now['reach']['funnel'] ?? null;
+
+    $before = [
+        'main' => cr_weighted($was['attendance'], 'main', 'sundays'), 'junior' => cr_weighted($was['attendance'], 'junior', 'sundays'),
+        'midweek' => cr_weighted($was['attendance'], 'midweek', 'midweeks'),
+        'first' => $known ? cr_sum($was['newcomers'], 'first') : null, 'second' => $known ? cr_sum($was['newcomers'], 'second') : null,
+        'events' => $eventsBefore ?: null, 'souls' => cr_sum($was['outreach'], 'souls') ?: null,
+        'workers' => $workersBefore[0] ?? null, 'members' => cr_members($pdo, $pb['end'], $today),
+        'new_members' => cr_new_members($pdo, $pb['start'], $pb['end']), 'testimonies' => $toldBefore ?: null,
+    ];
+    $own = ['workers' => $workers[0] ?? null, 'members' => cr_members($pdo, $to, $today),
+        'new_members' => cr_new_members($pdo, $p['start'], $to), 'testimonies' => $told];
+    $totals = [];
+    foreach (CR_TOTALS as $key => [$label]) {
+        $totals[] = $row($key, $label, ['now' => $own[$key] ?? null, 'before' => $before[$key]]);
+    }
+
+    return [
+        'attendance' => $now['attendance'], 'progress' => $progress, 'services' => $now['services'], 'newcomers' => $now['newcomers'],
+        'journey' => [$row('one', 'First timers', ['people' => $atLeast(1)]), $row('two', 'Came a 2nd Sunday', ['people' => $atLeast(2)]),
+            $row('three', 'Came a 3rd Sunday', ['people' => $atLeast(3)]), $row('four', 'Came 4 or more', ['people' => $atLeast(4)])],
+        'followup' => [$row('spoken', 'Follow-up completed', ['people' => $f['spoken'] ?? null]), $row('open', 'In progress', ['people' => $f['open'] ?? null]),
+            $row('unreachable', 'Could not be reached', ['people' => $f['unreachable'] ?? null]), $row('none', 'Not yet assigned', ['people' => $f['none'] ?? null])],
+        'events' => array_slice($events, 0, CR_EVENTS_MAX), 'departments' => $workers[1] ?? [], 'trainings' => cr_trainings($pdo, $p['start'], $to),
+        'outreach' => $now['outreach'],
+        'funnel' => [$row('met', 'People reached', ['people' => $funnel['met'] ?? null]), $row('spoken', 'Spoken to again', ['people' => $funnel['spoken'] ?? null]),
+            $row('promised', 'Promised to come', ['people' => $funnel['promised'] ?? null]), $row('came', 'Visited church', ['people' => $funnel['came'] ?? null])],
+        'testimonies' => $quotes, 'totals' => $totals,
+    ];
+}

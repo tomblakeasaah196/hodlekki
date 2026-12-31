@@ -43,6 +43,9 @@ return [
     'regions' => ['label' => 'Regional Hubs', 'group' => 'command', 'max' => 'delete', 'extras' => ['export', 'manage'], 'partitioned' => false,
         'member' => true, 'own' => 'your region'],
     'idi' => ['label' => 'Data Insights (IDI)', 'group' => 'command', 'max' => 'view', 'extras' => [], 'partitioned' => false],
+    // The Headquarters report (AGENTS.md "Church Reports"). View = read; Create = start one; Edit = the worksheet
+    // and the AI's words; Delete = remove one; Export = the PDF. Migration 20261231120100: pastors on day one.
+    'church_reports' => ['label' => 'Church Reports', 'group' => 'command', 'max' => 'delete', 'extras' => ['export'], 'partitioned' => false],
     // Mail (docs/MAIL.md). Who works from a shared mailbox is NOT a matrix cell: it is that mailbox's own grants
     // (mail_grants: roles, department seats, departments, people). The matrix decides what follows.
     'mail' => ['label' => 'Mail: manage mailboxes (create, grants, suspend, quota)', 'group' => 'command', 'max' => 'none',

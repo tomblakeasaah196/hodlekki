@@ -515,5 +515,15 @@ $pdo->exec($osSql);
 eq('our_sermons migration re-runs as a no-op', $osCells,
     (int) $pdo->query("SELECT COUNT(*) FROM perm_grants WHERE module_key = 'our_sermons'")->fetchColumn());
 
+section('Church Reports (AGENTS.md "Church Reports", 31 Dec 2026)');
+$crSql = perm_test_migration('20261231120100_perm_church_reports.sql');
+ok('church_reports migration is portable (no ON DUPLICATE / INSERT IGNORE)', !preg_match('/ON DUPLICATE|INSERT IGNORE/i', $crSql));
+$pdo->exec($crSql);
+$crCells = "SELECT COUNT(*) FROM perm_grants WHERE module_key = 'church_reports'";
+eq('the two pastor roles, and nobody else', 2, (int) $pdo->query($crCells)->fetchColumn());
+eq('…with everything and the PDF, church-wide', 2, (int) $pdo->query($crCells . " AND level = 4 AND can_export = 1 AND scope = 'church' AND can_manage = 0")->fetchColumn());
+$pdo->exec($crSql);
+eq('church_reports migration re-runs as a no-op', 2, (int) $pdo->query($crCells)->fetchColumn());
+
 echo "\n{$GLOBALS['perm_test_passed']} passed, {$GLOBALS['perm_test_failed']} failed\n";
 exit($GLOBALS['perm_test_failed'] === 0 ? 0 : 1);
