@@ -315,8 +315,9 @@ function dash_sunday_dates(PDO $pdo, string $today, int $limit = DASH_SUNDAY_HIS
  *   church   the two together: main church;
  *   junior   Junior Church (jc_day_counts()), with its state and its split;
  *   total    main church + Junior Church, the headline.
+ * $category asks the same of another service kind (Church Reports: midweek).
  */
-function dash_sunday_counts(PDO $pdo, array $dates): array
+function dash_sunday_counts(PDO $pdo, array $dates, string $category = DASH_SUNDAY_CATEGORY): array
 {
     $out = [];
     foreach ($dates as $date) {
@@ -326,7 +327,7 @@ function dash_sunday_counts(PDO $pdo, array $dates): array
         return [];
     }
 
-    $union = assim_attendance_union_sql([DASH_SUNDAY_CATEGORY], [], array_keys($out));
+    $union = assim_attendance_union_sql([$category], [], array_keys($out));
     foreach ($pdo->query("SELECT x.attended_on AS day, COUNT(DISTINCT x.user_id) AS n
                             FROM $union x GROUP BY x.attended_on")->fetchAll(PDO::FETCH_ASSOC) as $row) {
         $day = substr((string) $row['day'], 0, 10);
@@ -347,7 +348,7 @@ function dash_sunday_counts(PDO $pdo, array $dates): array
            AND c.checkin_date IN ($marks)
          GROUP BY c.checkin_date
     ");
-    $stmt->execute(array_merge([DASH_SUNDAY_CATEGORY], array_keys($out)));
+    $stmt->execute(array_merge([$category], array_keys($out)));
     foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
         $day = substr((string) $row['day'], 0, 10);
         if (isset($out[$day])) {

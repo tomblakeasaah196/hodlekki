@@ -1,0 +1,253 @@
+<?php
+// /includes/church_reports/ai.php
+//
+// The AI writes a report's paragraphs (owner, 31 Dec 2026: "Option A.
+// Anonymized where possible"). Gemini, through the shared client.
+//
+// What is sent: totals, percentages and church event titles. NEVER a person's
+// name, phone or email, a testimony, the Pastor's message, anything a person
+// typed into the words, a department's name, or money. cr_facts() is the whole
+// of what leaves, and cr_safe_title() cleans the event titles: a family
+// occasion goes as "a family celebration", and a title naming someone on our
+// records goes as its kind. A written exception to the house rule that church
+// data never goes to Google (AGENTS.md); do not widen it without the owner.
+//
+// What comes back: text only, into the sections nobody has written by hand
+// unless that one section was asked for. Every number in it is checked against
+// the figures (cr_strange_numbers()); a paragraph with a number of its own is
+// not used. The person edits before downloading. One meter row per call,
+// without any text.
+
+if (!class_exists('HOD\\Mail\\Ai\\Gemini')) {
+    require_once dirname(__DIR__) . '/mail/Ai/Ai.php';
+    require_once dirname(__DIR__) . '/mail/Ai/Gemini.php';
+}
+
+use HOD\Mail\Ai\Ai;
+use HOD\Mail\Ai\Gemini;
+
+const CR_AI_DAILY_TOKENS = 200000;   // the whole church, per Lagos day; REPORTS_AI_DAILY_TOKENS in .env overrides it
+const CR_AI_HOURLY = 20;             // calls per person per hour
+const CR_AI_TIMEOUT = 60;
+const CR_AI_PRIVATE_OCCASION = '/\b(wedding|marriage|engagement|introduction|birthday|naming|christening|dedication|funeral|burial|wake|memorial|remembrance|obituary|celebration of life|anniversary)\b/i';
+
+const CR_AI_FAILURES = [
+    'off' => 'AI is not set up on this site.', 'busy' => 'The AI is busy. Try again in a minute.',
+    'unreachable' => 'The AI did not answer. Try again.', 'refused' => 'The AI refused the request.',
+    'blocked' => 'The AI would not write this.', 'empty' => 'The AI gave nothing back. Try again.',
+    'shape' => 'The AI\'s answer could not be used. Try again.', 'numbers' => 'The AI used figures of its own, so its words were not kept. Try again.',
+];
+
+function cr_ai_on(PDO $pdo): bool
+{
+    return Ai::key() !== '' && ladder_probe($pdo, 'SELECT total_tokens FROM church_report_ai_requests LIMIT 0');
+}
+
+/** Why this person may not call the AI now, or null. */
+function cr_ai_blocked(PDO $pdo, int $userId): ?string
+{
+    if (!cr_ai_on($pdo)) {
+        return CR_AI_FAILURES['off'];
+    }
+    $env = function_exists('site_env') ? (string) site_env('REPORTS_AI_DAILY_TOKENS') : '';
+    $st = $pdo->prepare('SELECT COALESCE(SUM(total_tokens), 0) FROM church_report_ai_requests WHERE created_at >= ?');
+    $st->execute([date('Y-m-d') . ' 00:00:00']);
+    if ((int) $st->fetchColumn() >= (ctype_digit($env) && (int) $env > 0 ? (int) $env : CR_AI_DAILY_TOKENS)) {
+        return 'Today\'s AI allowance is used up. Try again tomorrow.';
+    }
+    $st = $pdo->prepare('SELECT COUNT(*) FROM church_report_ai_requests WHERE user_id = ? AND created_at >= ?');
+    $st->execute([$userId, date('Y-m-d H:i:s', time() - 3600)]);
+    return (int) $st->fetchColumn() >= CR_AI_HOURLY ? 'You have used the AI a lot this hour. Try again later.' : null;
+}
+
+/** "first last" of everyone on record, lower case, to spot a person named in an event title. */
+function cr_full_names(PDO $pdo): array
+{
+    $out = [];
+    foreach ($pdo->query('SELECT first_name, last_name FROM users')->fetchAll(PDO::FETCH_ASSOC) as $u) {
+        [$a, $b] = [mb_strtolower(trim((string) $u['first_name'])), mb_strtolower(trim((string) $u['last_name']))];
+        if (mb_strlen($a) > 1 && mb_strlen($b) > 1) {
+            $out[$a . ' ' . $b] = $out[$b . ' ' . $a] = true;
+        }
+    }
+    return $out;
+}
+
+/** An event title fit to leave the church, or a plain word for it. */
+function cr_safe_title(string $title, string $kind, array $names): string
+{
+    $kind = trim($kind) !== '' ? 'a ' . mb_strtolower(trim($kind)) : 'an event';
+    if (preg_match(CR_AI_PRIVATE_OCCASION, $title) || preg_match(CR_AI_PRIVATE_OCCASION, $kind)) {
+        return 'a family celebration';
+    }
+    if (preg_match('/@|\d[\d\s().-]{5,}\d/', $title) || preg_match('/\b(mr|mrs|miss|ms|dr|pastor|pst|rev|bro|sis|deacon|deaconess|elder|apostle|bishop|evang|min|minister)\b\.?/i', $title)) {
+        return $kind;
+    }
+    $words = preg_split('/[^\p{L}\p{M}\'’-]+/u', mb_strtolower($title), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+    for ($i = 1; $i < count($words); $i++) {
+        if (isset($names[$words[$i - 1] . ' ' . $words[$i]]) || isset($names[$words[$i - 1] . ' ' . ($words[$i + 1] ?? '')])) {
+            return $kind;
+        }
+    }
+    return mb_substr(trim($title), 0, 80);
+}
+
+/** Everything about one section that the AI is told: lines of plain facts. */
+function cr_facts(string $section, array $d, array $p, array $names): array
+{
+    $s = cr_summary($d);
+    $was = cr_period_label(cr_period_before($p));
+    $m = static function (string $k, string $label) use ($s, $was): array {
+        $x = $s[$k];
+        if ($x['now'] === null) {
+            return [];
+        }
+        return [$label . ': ' . $x['now'] . ($x['change'] !== null ? '; ' . ($x['change'] === 0 ? 'level with' : ($x['change'] > 0 ? 'up ' : 'down ') . abs($x['change']) . '% on') . ' ' . $was
+            . ($x['on'] ? ' (comparing main church only)' : ($x['before'] !== null ? ' (' . $x['before'] . ')' : '')) : '')];
+    };
+    $rows = static function (string $label, array $rows, callable $v) use ($p): array {
+        $parts = [];
+        foreach ($rows as $r) {
+            if ($v($r) !== null) {
+                $parts[] = ($p['kind'] === 'year' && isset($r['key']) ? cr_row_name($r, $p) : $r['label']) . ' ' . $v($r);
+            }
+        }
+        return $parts === [] ? [] : [$label . ': ' . implode(', ', $parts)];
+    };
+    $people = static fn ($r) => $r['people'];
+    $share = static function (array $rows, string $of): array {
+        $v = array_column($rows, 'people', 'key');
+        $out = [];
+        foreach ($rows as $r) {
+            if ($r['key'] !== $of && (int) ($v[$of] ?? 0) > 0 && $r['people'] !== null) {
+                $out[] = $r['label'] . ' ' . round($r['people'] * 100 / $v[$of]) . '%';
+            }
+        }
+        return $out === [] ? [] : ['As a share: ' . implode(', ', $out)];
+    };
+    switch ($section) {
+        case 'summary':
+            return array_merge($m('sunday', 'Average Sunday attendance'), $m('midweek', 'Average midweek attendance'), $m('first', 'First timers'),
+                $m('second', 'People who came a second Sunday'), $m('events', 'Events held'), $m('souls', 'People met in outreach'), $m('workers', 'Workers'),
+                $m('members', 'Members on record'), $m('new_members', 'New members'));
+        case 'attendance':
+            $held = cr_sum($d['attendance'], 'sundays');
+            return array_merge($m('sunday', 'Average Sunday attendance'), $m('main', 'Main church average'), $m('junior', 'Junior Church average'), $m('midweek', 'Midweek average'),
+                $held ? ['Sundays counted: ' . $held] : [], $rows('Sunday average', $d['attendance'], static fn ($r) => $r['main'] === null ? null : $r['main'] + (int) $r['junior']),
+                $rows('Midweek', $d['attendance'], static fn ($r) => $r['midweek']));
+        case 'services':
+            return array_merge($rows('First Sunday service', $d['services'], static fn ($r) => $r['one']), $rows('Second Sunday service', $d['services'], static fn ($r) => $r['two']));
+        case 'newcomers':
+            return array_merge($m('first', 'First timers'), $rows('First timers', $d['newcomers'], static fn ($r) => $r['first']),
+                $rows('Of the first timers', $d['journey'], $people), $share($d['journey'], 'one'), $rows('Follow-up', $d['followup'], $people));
+        case 'events':
+            $list = [];
+            foreach (array_slice($d['events'], 0, 25) as $e) {
+                $list[] = cr_safe_title((string) $e['title'], (string) $e['type'], $names) . ($e['date'] ? ' in ' . date('F', strtotime($e['date'])) : '') . ($e['people'] !== null ? ', ' . $e['people'] . ' people' : '');
+            }
+            return array_merge($m('events', 'Events held'), $list === [] ? [] : ['Events: ' . implode('; ', $list)]);
+        case 'workers':
+            return array_merge($m('workers', 'Workers'), $d['departments'] !== [] ? ['Departments: ' . count($d['departments'])] : [],
+                $d['trainings'] !== [] ? ['Training courses: ' . count($d['trainings']) . ', places taken ' . (int) cr_sum($d['trainings'], 'enrolled') . ', completed ' . (int) cr_sum($d['trainings'], 'completed')] : []);
+        case 'outreach':
+            return array_merge($m('souls', 'People met in outreach'), $rows('People met', $d['outreach'], static fn ($r) => $r['souls']), $rows('Of the people met', $d['funnel'], $people), $share($d['funnel'], 'met'));
+        case 'junior':
+            return array_merge($m('junior', 'Average children in Junior Church'), $rows('Children', $d['attendance'], static fn ($r) => $r['junior']));
+        case 'testimonies':
+            return $m('testimonies', 'Testimonies shared');
+    }
+    return [];
+}
+
+/** Numbers in $text that are in none of the facts (nor the period's own dates). */
+function cr_strange_numbers(string $text, array $facts, array $p): array
+{
+    $find = static function (string $s): array {
+        preg_match_all('/\d[\d,]*(?:\.\d+)?/', $s, $m);
+        return array_map(static fn ($n) => rtrim(str_replace(',', '', $n), '.'), $m[0]);
+    };
+    $known = array_flip(array_merge($find(implode("\n", $facts)), $find(cr_period_label($p) . ' ' . cr_period_label(cr_period_before($p)))));
+    $text = (string) preg_replace('/\b\d+(?:st|nd|rd|th)\b/i', '', $text);
+    return array_values(array_unique(array_filter($find($text), static fn ($n) => !isset($known[$n]))));
+}
+
+/** The sections "Write words" fills: shown, with facts, and not written by a person. */
+function cr_ai_sections(array $report, array $names = []): array
+{
+    $out = [];
+    foreach (array_keys(CR_SECTIONS) as $key) {
+        $s = cr_section($report, $key);
+        if (!in_array($key, CR_HAND_SECTIONS, true) && $s['on'] && $s['src'] !== 'hand' && cr_facts($key, $report['data'], $report['period'], $names) !== []) {
+            $out[] = $key;
+        }
+    }
+    return $out;
+}
+
+/**
+ * Write one section ($only), or every section nobody wrote by hand. Returns
+ * the report's new words; the caller saves them.
+ * @return array{ok:bool, words?:array, written?:int, skipped?:int, error?:string}
+ */
+function cr_ai_write(PDO $pdo, array $report, int $userId, ?string $only = null): array
+{
+    if ($why = cr_ai_blocked($pdo, $userId)) {
+        return ['ok' => false, 'error' => $why];
+    }
+    $names = cr_full_names($pdo);
+    $p = $report['period'];
+    if ($only !== null && (!isset(CR_SECTIONS[$only]) || in_array($only, CR_HAND_SECTIONS, true))) {
+        return ['ok' => false, 'error' => 'Only you can write this section.'];
+    }
+    $facts = [];
+    foreach ($only !== null ? [$only] : cr_ai_sections($report, $names) as $key) {
+        if ($f = cr_facts($key, $report['data'], $p, $names)) {
+            $facts[$key] = $f;
+        }
+    }
+    if ($facts === []) {
+        return ['ok' => false, 'error' => 'There are no figures to write about yet.'];
+    }
+    $system = 'You write the ' . ($p['kind'] === 'year' ? 'annual' : 'monthly') . ' report of a local church to its headquarters. '
+        . 'Plain, warm, dignified British English; first person plural. For each section write one or two short paragraphs, 60 to 120 words in all (30 to 60 when there are few facts), separated by a blank line. '
+        . 'Lead with what matters, then what changed over the period. Use ONLY the facts given. Write every figure in digits exactly as given; never add, subtract, round or work out a new one. '
+        . 'Never invent a cause, a name, a plan, a quotation or a Bible verse. State falls honestly, without excuses. No headings, lists, markdown or exclamation marks. '
+        . 'Answer with one JSON object whose keys are the section keys and whose values are the text.';
+    $prompt = 'Period: ' . cr_period_label($p) . "\n";
+    foreach ($facts as $key => $lines) {
+        $prompt .= "\nSection key: " . $key . ' (' . CR_SECTIONS[$key] . ")\n- " . implode("\n- ", $lines) . "\n";
+    }
+    $data = Gemini::json(Gemini::generate($system, $prompt, 4096, true, 0.4, CR_AI_TIMEOUT));
+    $failure = $data === null ? (Gemini::$lastFailure ?? 'shape') : null;
+    $words = $report['words'];
+    $written = 0;
+    $strange = 0;
+    foreach ($data === null ? [] : $facts as $key => $lines) {
+        $text = is_string($data[$key] ?? null) ? mb_substr(trim(strip_tags(str_replace(["\r\n", "\r", '**'], ["\n", "\n", ''], $data[$key]))), 0, CR_BODY_MAX) : '';
+        if ($text === '') {
+            continue;
+        }
+        if (cr_strange_numbers($text, $lines, $p) !== []) {
+            $strange++;
+            continue;
+        }
+        $words['sections'][$key]['body'] = $text;
+        $words['sections'][$key]['src'] = 'ai';
+        $written++;
+    }
+    if ($failure === null && $written === 0) {
+        $failure = $strange > 0 ? 'numbers' : 'shape';
+    }
+    $u = Gemini::$lastUsage ?? ['total' => 0];
+    $pdo->prepare('INSERT INTO church_report_ai_requests (user_id, report_id, total_tokens, ok, failure, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        ->execute([$userId, $report['id'], (int) $u['total'], $failure === null ? 1 : 0, $failure, cr_now()]);
+    return $failure !== null ? ['ok' => false, 'error' => CR_AI_FAILURES[$failure] ?? CR_AI_FAILURES['empty']]
+        : ['ok' => true, 'words' => $words, 'written' => $written, 'skipped' => count($facts) - $written];
+}
+
+/** AI words left behind by a later change to the figures: the numbers in them that no longer match. */
+function cr_stale_numbers(array $report, string $key): array
+{
+    $s = cr_section($report, $key);
+    return $s['src'] === 'ai' ? cr_strange_numbers($s['body'], cr_facts($key, $report['data'], $report['period'], []), $report['period']) : [];
+}

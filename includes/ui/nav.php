@@ -88,6 +88,10 @@ function ui_nav_registry(): array
         ['key' => 'idi', 'label' => 'Data Insights (IDI)', 'icon' => 'chart-column', 'href' => '/modules/idi/', 'section' => 'command',
             'match' => ['idi'], 'keywords' => ['idi', 'analytics', 'insights', 'data', 'reports', 'statistics'],
             'tabs' => ['congregation' => 'Congregation', 'attendance' => 'Events', 'embrace' => 'Embrace', 'operations' => 'Units & Academy', 'charis' => 'Charis', 'pastoral' => 'Pastoral']],
+        // Church Reports: the monthly and yearly report for the Headquarters (pastors on day one).
+        ['key' => 'church_reports', 'label' => 'Church Reports', 'icon' => 'file-text', 'href' => '/modules/church_reports/', 'section' => 'command',
+            'match' => ['church_reports'], 'keywords' => ['report', 'annual report', 'yearly report', 'monthly report', 'headquarters', 'hq', 'pastor', 'pdf', 'charts'],
+            'info' => 'Monthly and yearly reports for the Headquarters.'],
         // Mail (docs/MAIL.md): shown to people who work from a mailbox, and to mail admins and export approvers
         // (the Mailboxes screen is reached from the Mail page). The badge: unread Inbox conversations.
         ['key' => 'mail', 'label' => 'Mail', 'icon' => 'mail', 'href' => '/modules/mail/', 'section' => 'command',

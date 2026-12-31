@@ -2537,6 +2537,121 @@
         opacity: .5;
     }
 
+    /* ---- Church Reports (modules/church_reports). The PDF's twin of the
+     * cr-* report styles is cr_pdf_css() in includes/church_reports/render.php. ---- */
+    .cr-paper {
+        max-width: 860px;
+        margin: 0 auto;
+        overflow: hidden;
+        border: 1px solid var(--ui-border);
+        border-radius: var(--ui-radius-lg, 14px);
+        background: var(--ui-surface);
+    }
+    .cr-cover { padding: 40px 24px 32px; background: #0F1E40; color: #C9D3EA; }
+    .cr-cover__logo { padding: 10px; border-radius: 16px; background: #FFFFFF; }
+    .cr-cover__church { margin-top: 24px; }
+    .cr-cover__title {
+        margin-top: 48px;
+        color: #FFFFFF;
+        font-family: var(--ui-font-display);
+        font-size: 2.25rem;
+        font-weight: 700;
+        line-height: 1.1;
+    }
+    .cr-cover__period {
+        margin-top: 8px;
+        color: #F0B35A;
+        font-family: var(--ui-font-display);
+        font-size: 1.5rem;
+        font-weight: 700;
+        line-height: 1.25;
+    }
+    .cr-cover__theme { margin-top: 20px; max-width: 48ch; font-size: 1.0625rem; }
+    .cr-cover__foot { margin-top: 56px; font-size: var(--ui-text-md); line-height: 1.6; }
+    .cr-cover__foot strong { color: #FFFFFF; font-weight: 600; }
+    .cr-section { padding: 32px 20px; border-bottom: 1px solid var(--ui-border); }
+    .cr-section:last-child { border-bottom: 0; }
+    .cr-h2 {
+        margin-bottom: 12px;
+        color: var(--ui-heading);
+        font-family: var(--ui-font-display);
+        font-size: 1.5rem;
+        font-weight: 700;
+        line-height: 1.25;
+    }
+    .cr-h3 { color: var(--ui-heading); font-size: 0.9375rem; font-weight: 600; line-height: 1.4; text-align: left; }
+    .cr-p { max-width: 68ch; margin-bottom: 12px; }
+    .cr-figure,
+    .cr-tablewrap { margin-top: 28px; }
+    .cr-tablewrap { overflow-x: auto; }
+    .cr-scroll { margin-top: 8px; overflow-x: auto; }
+    .cr-svg { display: block; width: 100%; min-width: 560px; height: auto; font-family: var(--ui-font-sans); }
+    .cr-svg--wide { display: none; }
+    .cr-svg--narrow { min-width: 0; max-width: 420px; }
+    .cr-hit { fill: transparent; }
+    .cr-hit:hover { fill: rgb(29 53 106 / 6%); }
+    .cr-keys { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 6px; color: var(--ui-text-muted); font-size: var(--ui-text-sm); }
+    .cr-key { display: inline-flex; align-items: center; gap: 6px; }
+    .cr-swatch { width: 10px; height: 10px; overflow: hidden; border-radius: 3px; }
+    .cr-swatch--1 { background: #2F57A6; }
+    .cr-swatch--2 { background: #E0912B; }
+    .cr-swatch--3 { background: #1B9A86; }
+    .cr-swatch--line { height: 3px; background: #8A93A6; }
+    .cr-tiles,
+    .cr-tiles tbody { display: block; }
+    .cr-tiles { margin-top: 20px; }
+    .cr-tiles tr { display: contents; }
+    .cr-tiles tbody { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 16px; }
+    .cr-tile { display: block; padding-left: 12px; border-left: 3px solid #2F57A6; }
+    .cr-tile--none { display: none; }
+    .cr-tile__label { color: var(--ui-text-muted); font-size: var(--ui-text-sm); }
+    .cr-tile__value { color: var(--ui-heading); font-size: 1.75rem; font-weight: 600; line-height: 1.25; }
+    .cr-tile__delta { color: var(--ui-text-subtle); font-size: var(--ui-text-sm); line-height: 1.35; }
+    .cr-delta--up { color: var(--ui-success); }
+    .cr-delta--down { color: var(--ui-danger); }
+    .cr-table { width: 100%; font-size: var(--ui-text-md); line-height: 1.35; }
+    .cr-table th { padding: 8px 12px 8px 0; border-bottom: 1px solid var(--ui-border-strong); color: var(--ui-text-muted); font-size: var(--ui-text-sm); font-weight: 600; text-align: left; }
+    .cr-table td { padding: 8px 12px 8px 0; border-bottom: 1px solid var(--ui-border); }
+    .cr-nowrap { white-space: nowrap; }
+    .cr-table .cr-num { text-align: right; font-variant-numeric: tabular-nums; }
+    .cr-quote { max-width: 68ch; margin-top: 20px; padding-left: 16px; border-left: 3px solid #E0912B; }
+    .cr-quote__by { margin-top: 4px; color: var(--ui-text-subtle); font-size: var(--ui-text-sm); }
+    .cr-sign { margin-top: 16px; color: var(--ui-heading); font-weight: 600; }
+    @media (min-width: 640px) {
+        .cr-cover { padding: 56px 56px 48px; }
+        .cr-cover__title { font-size: 3rem; }
+        .cr-section { padding: 40px 56px; }
+        .cr-svg--wide { display: block; min-width: 0; }
+        .cr-svg--narrow { display: none; }
+        .cr-tiles tbody { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    }
+
+    /* The worksheet */
+    .cr-grid { padding-top: 16px; border-top: 1px solid var(--ui-border); }
+    .cr-grid .ui-table-wrap { margin: 8px 0; }
+    .ui-table.cr-sheet td { padding: 4px; }
+    .ui-table.cr-sheet th.cr-num { text-align: right; }
+    .ui-table.cr-sheet tbody th { position: sticky; left: 0; z-index: 1; background: var(--ui-surface); color: var(--ui-text); white-space: nowrap; text-align: left; }
+    .cr-cell--num { min-width: 84px; text-align: right; font-variant-numeric: tabular-nums; }
+    .cr-cell.is-typed { border-color: #C98A1B; background: #FFF8EC; }
+    .cr-worked { display: block; padding: 0 12px; color: var(--ui-text-subtle); text-align: right; font-variant-numeric: tabular-nums; }
+    .cr-savebar {
+        position: sticky;
+        bottom: var(--ui-bottom-offset);
+        z-index: 5;
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 8px;
+        padding: 12px 16px;
+        border: 1px solid var(--ui-border);
+        border-radius: 14px;
+        background: var(--ui-surface);
+        box-shadow: 0 -4px 16px rgb(10 14 23 / 6%);
+    }
+    .cr-savebar [data-dirty] { margin-right: auto; }
+    body.ui-app:has(.cr-savebar) .ui-toasts { bottom: calc(var(--ui-bottom-offset) + 88px); }
+
 /* ======================================================================
  * 5. Shell — desktop (≥1024 px) and phone (<1024 px), one markup.
  * ====================================================================== */
