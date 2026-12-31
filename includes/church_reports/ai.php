@@ -5,12 +5,16 @@
 // Anonymized where possible"). Gemini, through the shared client.
 //
 // What is sent: totals, percentages and church event titles. NEVER a person's
-// name, phone or email, a testimony, the Pastor's message, anything a person
-// typed into the words, a department's name, or money. cr_facts() is the whole
+// name, phone or email, a testimony, anything a person typed into the words, a department's name, or money. cr_facts() is the whole
 // of what leaves, and cr_safe_title() cleans the event titles: a family
 // occasion goes as "a family celebration", and a title naming someone on our
 // records goes as its kind. A written exception to the house rule that church
 // data never goes to Google (AGENTS.md); do not widen it without the owner.
+//
+// It drafts every section, the Pastor's message and Looking ahead too (owner,
+// 31 Dec 2026: "I thought you built everything and I was just editing"), and it
+// runs by itself when a report is first opened (cr_wants_words()).
+// Looking ahead may only put cr_ahead_points()'s priorities into words.
 //
 // What comes back: text only, into the sections nobody has written by hand
 // unless that one section was asked for. Every number in it is checked against
@@ -99,7 +103,7 @@ function cr_facts(string $section, array $d, array $p, array $names): array
     $was = cr_period_label(cr_period_before($p));
     $m = static function (string $k, string $label) use ($s, $was): array {
         $x = $s[$k];
-        if ($x['now'] === null) {
+        if ($x['now'] === null || ($x['now'] === 0 && !$x['before'])) {   // none now and none known before: nothing to say
             return [];
         }
         return [$label . ': ' . $x['now'] . ($x['change'] !== null ? '; ' . ($x['change'] === 0 ? 'level with' : ($x['change'] > 0 ? 'up ' : 'down ') . abs($x['change']) . '% on') . ' ' . $was
@@ -109,7 +113,7 @@ function cr_facts(string $section, array $d, array $p, array $names): array
         $parts = [];
         foreach ($rows as $r) {
             if ($v($r) !== null) {
-                $parts[] = ($p['kind'] === 'year' && isset($r['key']) ? cr_row_name($r, $p) : $r['label']) . ' ' . $v($r);
+                $parts[] = ($p['kind'] === 'year' && preg_match('/^\d{4}-\d\d$/D', (string) ($r['key'] ?? '')) ? cr_row_name($r, $p) : $r['label']) . ' ' . $v($r);
             }
         }
         return $parts === [] ? [] : [$label . ': ' . implode(', ', $parts)];
@@ -126,6 +130,14 @@ function cr_facts(string $section, array $d, array $p, array $names): array
         return $out === [] ? [] : ['As a share: ' . implode(', ', $out)];
     };
     switch ($section) {
+        case 'opening':
+            return array_merge(cr_facts('summary', $d, $p, $names), $rows('On the register', $d['people'], $people));
+        case 'ahead':
+            return array_map(static fn ($t) => 'Priority: ' . $t, cr_ahead_points($d));
+        case 'people':
+            return array_merge($rows('On the register', $d['people'], $people), cr_well_known($d['gender']) ? $rows('Women and men', $d['gender'], $people) : [],
+                cr_well_known($d['ages']) ? $rows('Ages', $d['ages'], $people) : [],
+                $rows('Added to the register', $d['growth'], $people), ($n = cr_sum($d['growth'], 'people')) !== null ? ['Added in the period: ' . $n] : []);
         case 'summary':
             return array_merge($m('sunday', 'Average Sunday attendance'), $m('midweek', 'Average midweek attendance'), $m('first', 'First timers'),
                 $m('second', 'People who came a second Sunday'), $m('events', 'Events held'), $m('souls', 'People met in outreach'), $m('workers', 'Workers'),
@@ -139,7 +151,8 @@ function cr_facts(string $section, array $d, array $p, array $names): array
             return array_merge($rows('First Sunday service', $d['services'], static fn ($r) => $r['one']), $rows('Second Sunday service', $d['services'], static fn ($r) => $r['two']));
         case 'newcomers':
             return array_merge($m('first', 'First timers'), $rows('First timers', $d['newcomers'], static fn ($r) => $r['first']),
-                $rows('Of the first timers', $d['journey'], $people), $share($d['journey'], 'one'), $rows('Follow-up', $d['followup'], $people));
+                $rows('Of the first timers', $d['journey'], $people), $share($d['journey'], 'one'), $rows('Follow-up', $d['followup'], $people),
+                $d['sources'] !== [] ? ['How they found us: ' . implode(', ', array_map(static fn ($r) => $r['name'] . ' ' . (int) $r['people'], $d['sources']))] : []);
         case 'events':
             $list = [];
             foreach (array_slice($d['events'], 0, 25) as $e) {
@@ -177,11 +190,17 @@ function cr_ai_sections(array $report, array $names = []): array
     $out = [];
     foreach (array_keys(CR_SECTIONS) as $key) {
         $s = cr_section($report, $key);
-        if (!in_array($key, CR_HAND_SECTIONS, true) && $s['on'] && $s['src'] !== 'hand' && cr_facts($key, $report['data'], $report['period'], $names) !== []) {
+        if ($s['on'] && $s['src'] !== 'hand' && cr_facts($key, $report['data'], $report['period'], $names) !== []) {
             $out[] = $key;
         }
     }
     return $out;
+}
+
+/** Should the AI write this report by itself now? Once per count, and never over a person. */
+function cr_wants_words(PDO $pdo, array $report): bool
+{
+    return empty($report['words']['auto']) && cr_ai_on($pdo) && cr_ai_sections($report) !== [];
 }
 
 /**
@@ -196,8 +215,8 @@ function cr_ai_write(PDO $pdo, array $report, int $userId, ?string $only = null)
     }
     $names = cr_full_names($pdo);
     $p = $report['period'];
-    if ($only !== null && (!isset(CR_SECTIONS[$only]) || in_array($only, CR_HAND_SECTIONS, true))) {
-        return ['ok' => false, 'error' => 'Only you can write this section.'];
+    if ($only !== null && !isset(CR_SECTIONS[$only])) {
+        return ['ok' => false, 'error' => 'There is no such section.'];
     }
     $facts = [];
     foreach ($only !== null ? [$only] : cr_ai_sections($report, $names) as $key) {
@@ -211,15 +230,20 @@ function cr_ai_write(PDO $pdo, array $report, int $userId, ?string $only = null)
     $system = 'You write the ' . ($p['kind'] === 'year' ? 'annual' : 'monthly') . ' report of a local church to its headquarters. '
         . 'Plain, warm, dignified British English; first person plural. For each section write one or two short paragraphs, 60 to 120 words in all (30 to 60 when there are few facts), separated by a blank line. '
         . 'Lead with what matters, then what changed over the period. Use ONLY the facts given. Write every figure in digits exactly as given; never add, subtract, round or work out a new one. '
-        . 'Never invent a cause, a name, a plan, a quotation or a Bible verse. State falls honestly, without excuses. No headings, lists, markdown or exclamation marks. '
+        . 'Never invent a cause, a name, a plan, a quotation or a Bible verse. State falls honestly, without excuses. '
+        . 'The section "opening" is the Pastor\'s own letter to the leaders at headquarters: first person singular, start with "Dear leaders,", give thanks to God, name only the most important figures, ask for their prayers, and do not sign it. '
+        . 'The section "ahead" turns the priorities given, all of them and no others, into paragraphs of what the church will do next. No headings, lists, markdown or exclamation marks. '
         . 'Answer with one JSON object whose keys are the section keys and whose values are the text.';
     $prompt = 'Period: ' . cr_period_label($p) . "\n";
     foreach ($facts as $key => $lines) {
         $prompt .= "\nSection key: " . $key . ' (' . CR_SECTIONS[$key] . ")\n- " . implode("\n- ", $lines) . "\n";
     }
-    $data = Gemini::json(Gemini::generate($system, $prompt, 4096, true, 0.4, CR_AI_TIMEOUT));
+    $data = Gemini::json(Gemini::generate($system, $prompt, 8192, true, 0.4, CR_AI_TIMEOUT));
     $failure = $data === null ? (Gemini::$lastFailure ?? 'shape') : null;
     $words = $report['words'];
+    if ($only === null) {
+        $words['auto'] = 1;
+    }
     $written = 0;
     $strange = 0;
     foreach ($data === null ? [] : $facts as $key => $lines) {

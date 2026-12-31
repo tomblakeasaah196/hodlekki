@@ -29,8 +29,43 @@
     /* ---- New report ---- */
 
     HOD.actions.on('cr.kind', function (select) {
-        document.querySelector('[data-month]').hidden = select.value !== 'month';
+        var month = select.value === 'month';
+        var year = document.getElementById('cr-year');
+        document.getElementById('cr-new-form').querySelector('[data-month]').hidden = !month;
+        year.value = year.getAttribute(month ? 'data-month-year' : 'data-year');   // the period just ended
     });
+    HOD.actions.on('cr.open', function (button) {
+        HOD.busy(button, true);
+        HOD.api(API, { action: 'create', data: {
+            kind: button.getAttribute('data-kind'), year: button.getAttribute('data-year'), month: button.getAttribute('data-month')
+        } }).then(function (res) { go(HOME + '?id=' + res.data.id); }).catch(function () { HOD.busy(button, false); });
+    });
+
+    /* ---- A new report is written by itself, once ---- */
+
+    var auto = document.getElementById('cr-auto');
+    if (auto) {
+        // Tried from this tab already and it failed: the plain words are there, so leave it.
+        var tried = 'hod-cr-auto-' + auto.getAttribute('data-id') + '-' + auto.getAttribute('data-version');
+        var again = false;
+        try {
+            again = window.sessionStorage.getItem(tried) === '1';
+            window.sessionStorage.setItem(tried, '1');
+        } catch (e) { /* storage blocked */ }
+        if (!again) {
+            auto.hidden = false;
+            if (form) form.inert = true;   // nothing typed meanwhile can be lost
+            var pageActions = document.querySelectorAll('[data-action="cr.write"], [data-action="cr.refresh"]');
+            pageActions.forEach(function (b) { b.disabled = true; });
+            HOD.api(API, { action: 'write', data: { id: auto.getAttribute('data-id'), version: auto.getAttribute('data-version'), only: '' } }).then(function () {
+                go(window.location.pathname + window.location.search, 'Your report is written.');
+            }).catch(function () {
+                auto.hidden = true;
+                if (form) form.inert = false;
+                pageActions.forEach(function (b) { b.disabled = false; });
+            });
+        }
+    }
 
     HOD.actions.on('cr.create', function (f) {
         var button = document.querySelector('button[form="cr-new-form"]');

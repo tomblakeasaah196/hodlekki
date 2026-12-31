@@ -50,7 +50,11 @@ try {
         if ($period === null) {
             $fail('Choose a period that has started.', 200, ['field' => $kind === 'month' ? 'month' : 'year']);
         }
-        echo json_encode(['status' => 'success', 'data' => cr_start($pdo, $period, $me, $today)]);
+        $made = cr_start($pdo, $period, $me, $today);
+        if ($made['id'] === 0) {
+            $fail('Nothing is recorded for ' . cr_period_label($period) . ' yet. Choose ' . cr_period_label(cr_period_before($period)) . '.', 200, ['field' => $kind === 'month' ? 'month' : 'year']);
+        }
+        echo json_encode(['status' => 'success', 'data' => $made]);
         exit;
     }
 

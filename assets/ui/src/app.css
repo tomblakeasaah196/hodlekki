@@ -2634,6 +2634,10 @@
     .ui-table.cr-sheet tbody th { position: sticky; left: 0; z-index: 1; background: var(--ui-surface); color: var(--ui-text); white-space: nowrap; text-align: left; }
     .cr-cell--num { min-width: 84px; text-align: right; font-variant-numeric: tabular-nums; }
     .cr-cell.is-typed { border-color: #C98A1B; background: #FFF8EC; }
+    .cr-more > summary { display: flex; align-items: center; gap: 12px; min-height: 44px; color: var(--ui-text); font-weight: 600; cursor: pointer; }
+    .cr-more > summary::before { content: "+"; width: 16px; color: var(--ui-text-subtle); font-size: 1.125rem; text-align: center; }
+    .cr-more[open] > summary::before { content: "\2212"; }
+    .cr-more--card > summary { padding: 4px 20px; }
     .cr-worked { display: block; padding: 0 12px; color: var(--ui-text-subtle); text-align: right; font-variant-numeric: tabular-nums; }
     .cr-savebar {
         position: sticky;

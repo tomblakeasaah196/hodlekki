@@ -1358,7 +1358,9 @@ after `includes/db.php`), ported from bureau.lpc.cm's Courrier. Tests: `php test
 - **Church Reports' AI words are the fourth written exception** (owner, 31 Dec 2026: "Option A. Anonymized where
   possible"): `includes/church_reports/ai.php` sends Gemini ONLY totals, percentages and church event titles
   (`cr_facts()` is all that leaves). Never a person's name, phone, a testimony, a department's name, anything typed
-  into the words, or money. `cr_safe_title()` turns family occasions and titles naming someone on record into a
+  into the words, or money. It drafts every section, the Pastor's message and Looking ahead
+  included, and runs by itself once when a report is first opened; typed words are never sent or replaced.
+  `cr_safe_title()` turns family occasions and titles naming someone on record into a
   plain word. A paragraph with a figure that is not in the facts is refused. Daily cap `REPORTS_AI_DAILY_TOKENS`
   (default 200,000), metered in `church_report_ai_requests` without text. The /privacy line must stay true.
 ## Congregation: a person's details and reaching them (added 2026-11-13)
@@ -1748,6 +1750,13 @@ says what each file does). Schema `20261231120000_church_reports.sql`, permissio
 - **Counted and typed are kept apart**: `figures` is what the app counted, `edits` only what a person typed over it.
   Refresh recounts and never touches `edits`. A list somebody edited (events, departments, trainings, testimonies) is
   theirs whole. Every write names its `version`; an old one is refused.
+- **A report opens written; people only edit** (owner, 31 Dec 2026: "I thought you built everything and I was just
+  editing"). `cr_app_words()` writes every section from the figures, `cr_ahead_points()` holds the rules behind
+  Looking ahead, and the AI rewrites them once (`cr_wants_words()`). Never leave an empty form on the page: a
+  section or table with nothing recorded is folded away and left out of the report.
+- **New report offers the period that has just ended** (`cr_period_usual()`), and one with nothing recorded yet is not
+  started (`cr_too_early()`). On 1 January the current year is empty; that is how the first report came out blank.
+- **Teach `cr_figures()` something new, raise `CR_FIGURES_V`**: older reports are counted again when next opened.
 - **Unknown is null and prints as a dash, never 0.** A Sunday nobody was marked on was not recorded. A percentage
   needs at least 10 in the period before.
 - **Ask each number the way its module does**: Sundays through `dash_sunday_counts()`, visits through

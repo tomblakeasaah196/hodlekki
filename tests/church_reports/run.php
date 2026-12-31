@@ -121,6 +121,11 @@ eq('a year has twelve rows', 12, count(cr_buckets($year)));
 $weeks = cr_buckets($dec);
 eq('December 2026 in weeks, Sunday to Saturday', ['1-5 Dec', '6-12 Dec', '13-19 Dec', '20-26 Dec', '27-31 Dec'], array_column($weeks, 'label'));
 
+$usual = static fn (string $kind, string $day): string => cr_period_usual($kind, $day)['start'];
+eq('on 1 January a new report is last year\'s and December\'s', ['2026-01-01', '2026-12-01'], [$usual('year', '2027-01-01'), $usual('month', '2027-01-01')]);
+eq('late in the period it is the one we are in', ['2026-01-01', '2026-12-01'], [$usual('year', '2026-12-31'), $usual('month', '2026-12-31')]);
+eq('a year with nothing in it yet is not started', 0, cr_start($pdo, cr_period('year', '2027', '2027-01-01'), 1, '2027-01-01')['id']);
+
 section('what is counted');
 $f = cr_figures($pdo, $dec, TODAY);
 $rows = array_column($f['attendance'], null, 'label');
@@ -150,6 +155,19 @@ eq('the year: November and December', [5, 7], [$y['attendance'][10]['main'], $y[
 eq('members before the history began are unknown', null, array_column($y['totals'], null, 'key')['members']['before']);
 eq('nothing recorded last year is unknown, not 0', null, array_column($y['totals'], null, 'key')['first']['before']);
 
+eq('who is on the register', [11, 0, 1], [$f['people'][0]['people'], $f['people'][1]['people'], $f['people'][3]['people']]);
+eq('no ages filled in is unknown', null, $f['ages'][0]['people']);
+$user(30, '1st_Timer', 'Late', 'Comer');
+$pdo->exec("UPDATE users SET created_at = '2026-12-16' WHERE id = 30");
+$g = cr_figures($pdo, $dec, TODAY);
+eq('a first timer registered but never clocked in counts, on that day', 1, array_column($g['newcomers'], null, 'label')['13-19 Dec']['first']);
+eq('…and not again before their first Sunday', 0, array_sum(array_column(cr_figures($pdo, cr_period('year', '2025', TODAY), TODAY)['newcomers'], 'first')));
+eq('…and the register grew by one', 1, array_column($g['growth'], null, 'label')['13-19 Dec']['people']);
+$pdo->exec('DELETE FROM users WHERE id = 30');
+$pdo->exec("INSERT INTO junior_church_services VALUES (9, '2026-12-27', 6)");
+eq('a Sunday only Junior Church was taken on is kept', [null, 6], array_values(array_intersect_key(array_column(cr_figures($pdo, $dec, TODAY)['attendance'], null, 'label')['27-31 Dec'], ['main' => 1, 'junior' => 1])));
+$pdo->exec('DELETE FROM junior_church_services WHERE id = 9');
+
 section('typed figures and refresh');
 $made = cr_start($pdo, $dec, 1, TODAY);
 eq('made once', [true, false], [$made['new'], cr_start($pdo, $dec, 1, TODAY)['new']]);
@@ -173,6 +191,16 @@ eq('a list somebody edited is theirs', ['Crossover'], array_column($r['data']['e
 eq('the total follows the typed figure', (int) round((1250 + 7) / 2), cr_summary($r['data'])['main']['now']);
 
 section('words');
+foreach (['opening', 'summary', 'people', 'attendance', 'newcomers', 'events', 'workers', 'junior', 'ahead'] as $k) {
+    $z = cr_section(['words' => [], 'data' => cr_effective($f, [])] + $r, $k);
+    ok('written without anybody asking: ' . $k, $z['on'] && $z['body'] !== '');
+}
+ok('Looking ahead says who has not come back', str_contains(implode(' ', cr_ahead_points(['journey' => [['key' => 'one', 'people' => 9], ['key' => 'two', 'people' => 4]]] + cr_effective($f, []))), 'the 5 first timers who have not yet come'));
+$oldShape = $r;
+$oldShape['figures'] = array_diff_key($r['figures'], ['v' => 1, 'people' => 1, 'growth' => 1]);
+$oldShape = cr_current($pdo, $oldShape, 1, TODAY);
+eq('a report from before is counted again when opened, edits kept', [CR_FIGURES_V, 1250], [$oldShape['figures']['v'], $oldShape['data']['attendance'][1]['main']]);
+$r = $oldShape;
 $plain = cr_section($r, 'attendance');
 eq('the app writes until somebody does', 'app', $plain['src']);
 $w = cr_words_from($r, ['title' => 'Our Month', 'to' => 'The Church Headquarters'], ['attendance' => ['on' => '1', 'heading' => 'Attendance', 'body' => $plain['body']],
@@ -196,7 +224,8 @@ $answer = ['summary' => 'We welcomed 1 first timer in December 2026.', 'attendan
 $x = cr_ai_write($pdo, $fresh, 1);
 ok('it wrote', $x['ok']);
 eq('words with a figure of its own are not used', ['ai', null], [$x['words']['sections']['summary']['src'], $x['words']['sections']['attendance']['src'] ?? null]);
-eq('the Pastor\'s message is never touched', 'hand', $x['words']['sections']['opening']['src']);
+eq('it writes by itself once', [true, false], [cr_wants_words($pdo, $fresh), cr_wants_words($pdo, ['words' => $x['words']] + $fresh)]);
+eq('a Pastor\'s message somebody typed is never touched', 'hand', $x['words']['sections']['opening']['src']);
 foreach (['Tunde', 'Ngozi', 'Eze', 'Bakare', 'Core1', '0803555', 'Dear all', 'God did it', 'Choir', 'Wedding'] as $private) {
     ok('never sent: ' . $private, !str_contains($sent, $private));
 }
@@ -206,7 +235,11 @@ eq('no money words anywhere', 0, preg_match('/naira|offering|tithe|₦|NGN/iu', 
 eq('metered without its text', ['total_tokens' => 900, 'ok' => 1], $pdo->query('SELECT total_tokens, ok FROM church_report_ai_requests')->fetch());
 $answer = ['newcomers' => 'We welcomed 77 people.'];
 eq('one section, only a made-up figure: refused', false, cr_ai_write($pdo, $fresh, 1, 'newcomers')['ok']);
-eq('the opening cannot be asked for', false, cr_ai_write($pdo, $fresh, 1, 'opening')['ok']);
+$yearly = ['period' => $year, 'data' => cr_effective($y, []), 'words' => []] + $fresh;
+ok('in a year, only months are called by a month', in_array('On the register: Members 11, Workers 0, Pastors 0, 1st Timers 1, 2nd Timers 0, 3rd Timers 0, Visitors 1', cr_facts('people', $yearly['data'], $year, []), true));
+$blank = ['words' => []] + $fresh;
+$answer = ['opening' => 'Dear leaders, thank you.'];
+eq('it drafts an opening nobody typed', 'ai', cr_ai_write($pdo, $blank, 1, 'opening')['words']['sections']['opening']['src'] ?? null);
 $old = $fresh;
 $old['words'] = $x['words'];
 eq('its words match the figures', [], cr_stale_numbers($old, 'summary'));
