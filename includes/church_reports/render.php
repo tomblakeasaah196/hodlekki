@@ -5,7 +5,7 @@
 // cr-*; their look on the screen is in assets/ui/src/app.css and in the PDF in
 // cr_pdf_css(). No style attributes on the screen (strict CSP).
 
-const CR_CHART_DEPARTMENTS = 12;
+const CR_CHART_DEPARTMENTS = 15;
 const CR_KEEP_CHARS = 1500;
 const CR_TABLE_WHOLE = 16;   // a table up to this long is never split over two pages
 
@@ -49,14 +49,14 @@ function cr_tiles(array $s, array $p): string
 {
     $tiles = [];
     foreach (['sunday' => 'Sunday average', 'first' => 'First timers', 'second' => 'Came a 2nd time', 'midweek' => 'Midweek average',
-        'events' => 'Events held', 'souls' => 'People reached', 'workers' => 'Workers', 'members' => 'Members on record'] as $k => $label) {
+        'events' => 'Events held', 'souls' => 'People reached', 'workers' => 'Serving in departments', 'members' => 'Members on record'] as $k => $label) {
         $m = $s[$k];
         if ($m['now'] === null || ($m['now'] === 0 && !$m['before'])) {   // none, and none before to compare: not a headline
             continue;
         }
         $b = cr_period_before($p);
         $was = $b['kind'] === 'year' ? cr_period_label($b) : date('M Y', strtotime($b['start']));
-        $delta = $m['change'] === null ? ($m['before'] === null ? '' : $was . ': ' . cr_n($m['before']))
+        $delta = $m['change'] === null ? ($m['before'] === null ? ucfirst((string) ($m['of'] ?? '')) : $was . ': ' . cr_n($m['before']))
             : ($m['change'] > 0 ? 'Up ' . $m['change'] . '%' : ($m['change'] < 0 ? 'Down ' . abs($m['change']) . '%' : 'Level')) . ' on ' . $was . ($m['on'] ? ', ' . $m['on'] : '');
         $tone = $m['change'] === null || $m['change'] === 0 ? '' : ($m['change'] > 0 ? ' cr-delta--up' : ' cr-delta--down');
         $tiles[] = '<td class="cr-tile"><div class="cr-tile__label">' . cr_e($label) . '</div><div class="cr-tile__value">' . cr_n($m['now']) . '</div>'
@@ -94,10 +94,12 @@ function cr_section_figures(string $key, array $d, array $p, string $mode): stri
             if ($s['sunday']['now'] !== null) {
                 $line = $year && cr_filled($d['progress'], ['sunday']) !== [] ? [cr_period_label(cr_period_before($p)), $col('progress', 'sunday')] : null;
                 $series = [['Main church', $col('attendance', 'main')]];
-                if ($s['junior']['now'] !== null) {
-                    $series[] = ['Junior Church', $col('attendance', 'junior')];
+                // Junior Church is stacked on the rows where it was there to be added; its own section shows all of it.
+                $junior = array_map(static fn ($r) => cr_junior_joins([$r]) ? $r['junior'] : null, $d['attendance']);
+                if (array_filter($junior, 'is_int') !== []) {
+                    $series[] = ['Junior Church', $junior];
                 }
-                $html .= cr_chart($year ? 'Average Sunday attendance by month' : 'Sunday attendance by week', cr_chart_columns($labels, $series, ['stack' => true, 'line' => $line]), $mode);
+                $html .= cr_chart(($year ? 'Average Sunday attendance by month' : 'Sunday attendance by week') . ($s['sunday']['of'] && count($series) === 1 ? ', ' . $s['sunday']['of'] : ''), cr_chart_columns($labels, $series, ['stack' => true, 'line' => $line]), $mode);
             }
             if ($s['midweek']['now'] !== null) {
                 $html .= cr_chart('Midweek attendance ' . $per, cr_chart_columns($labels, [['Midweek', $col('attendance', 'midweek')]], ['h' => 170]), $mode);
@@ -105,7 +107,7 @@ function cr_section_figures(string $key, array $d, array $p, string $mode): stri
             if (!$year && count(cr_filled($d['progress'], ['sunday'])) > 1) {
                 $html .= cr_chart('The year so far: average Sunday', cr_chart_columns($col('progress', 'label'), [['Sunday average', $col('progress', 'sunday')]], ['h' => 170]), $mode);
             }
-            $rows = array_map(static fn ($r) => $r + ['total' => $r['main'] === null ? $r['junior'] : $r['main'] + (int) $r['junior']], $d['attendance']);
+            $rows = array_map(static fn ($r) => $r + ['total' => cr_sunday_of($r) ?? $r['junior']], $d['attendance']);
             return $html . cr_table('Attendance ' . $per, ['label' => [$when, false], 'sundays' => ['Sundays', true], 'main' => ['Main church', true], 'junior' => ['Junior Church', true],
                 'total' => ['Sunday total', true], 'midweeks' => ['Midweeks', true], 'midweek' => ['Midweek', true]], cr_filled($rows, ['main', 'junior', 'midweek']));
 
@@ -149,7 +151,8 @@ function cr_section_figures(string $key, array $d, array $p, string $mode): stri
             if (count($depts) > CR_CHART_DEPARTMENTS) {
                 $html .= cr_table('Other departments', ['name' => ['Department', false], 'people' => ['Workers', true]], array_slice($depts, CR_CHART_DEPARTMENTS));
             }
-            return $html . ($d['trainings'] === [] ? '' : cr_table('Trainings', ['title' => ['Training', false], 'enrolled' => ['Joined', true], 'completed' => ['Completed', true]], $d['trainings']));
+            return $html . ($d['trainings'] === [] ? '' : cr_table('Trainings', ['title' => ['Training', false]] + (cr_filled($d['trainings'], ['kind']) !== [] ? ['kind' => ['Kind', false]] : [])
+                + ['enrolled' => ['Joined', true], 'completed' => [count(cr_training_kinds($d['trainings'])) > 1 ? 'Completed or passed' : (isset(cr_training_kinds($d['trainings'])[CR_TEST]) ? 'Passed' : 'Completed'), true]], $d['trainings']));
 
         case 'outreach':
             return ((int) $s['souls']['now'] > 0 ? cr_chart('People reached ' . $per, cr_chart_columns($labels, [['People reached', $col('outreach', 'souls')]], ['h' => 180]), $mode) : '')

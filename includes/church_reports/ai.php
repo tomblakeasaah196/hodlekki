@@ -19,7 +19,7 @@
 // What comes back: text only, into the sections nobody has written by hand
 // unless that one section was asked for. Every number in it is checked against
 // the figures (cr_strange_numbers()); a paragraph with a number of its own is
-// not used. The person edits before downloading. One meter row per call,
+// not used, nor one that puts a figure beside the wrong name (cr_wrong_labels()). The person edits before downloading. One meter row per call,
 // without any text.
 
 if (!class_exists('HOD\\Mail\\Ai\\Gemini')) {
@@ -131,21 +131,29 @@ function cr_facts(string $section, array $d, array $p, array $names): array
     };
     switch ($section) {
         case 'opening':
-            return array_merge(cr_facts('summary', $d, $p, $names), $rows('On the register', $d['people'], $people));
+            // Not the register too: the letter names what matters most, and a list of seven statuses is where the AI slipped.
+            return cr_facts('summary', $d, $p, $names);
         case 'ahead':
             return array_map(static fn ($t) => 'Priority: ' . $t, cr_ahead_points($d));
         case 'people':
-            return array_merge($rows('On the register', $d['people'], $people), cr_well_known($d['gender']) ? $rows('Women and men', $d['gender'], $people) : [],
+            $within = static fn (bool $in): array => array_filter($d['people'], static fn ($r) => in_array($r['key'], CR_WITHIN_MEMBERS, true) === $in);
+            return array_merge(($n = cr_register($d['people'])) > 0 ? ['Everybody on the register: ' . $n] : [], $rows('On the register', $within(false), $people),
+                array_sum(array_column($within(true), 'people')) > 0 ? $rows('Already counted in Members', $within(true), $people) : [], cr_well_known($d['gender']) ? $rows('Women and men', $d['gender'], $people) : [],
                 cr_well_known($d['ages']) ? $rows('Ages', $d['ages'], $people) : [],
-                $rows('Added to the register', $d['growth'], $people), ($n = cr_sum($d['growth'], 'people')) !== null ? ['Added in the period: ' . $n] : []);
+                $rows('Added to the register', $d['growth'], $people), ($n = cr_sum($d['growth'], 'people')) !== null ? ['Added in the period: ' . $n] : [],
+                ($began = cr_register_began($d, $p)) !== '' ? [$began . ', not growth'] : []);
         case 'summary':
-            return array_merge($m('sunday', 'Average Sunday attendance'), $m('midweek', 'Average midweek attendance'), $m('first', 'First timers'),
-                $m('second', 'People who came a second Sunday'), $m('events', 'Events held'), $m('souls', 'People met in outreach'), $m('workers', 'Workers'),
-                $m('members', 'Members on record'), $m('new_members', 'New members'));
+            return array_merge($m('sunday', 'Average Sunday attendance' . ($s['sunday']['of'] ? ' in ' . $s['sunday']['of'] : '')), $m('midweek', 'Average midweek attendance'), $m('first', 'First timers'),
+                $m('second', 'People who came a second Sunday'), $m('events', 'Events held'), $m('souls', 'People met in outreach'), $m('workers', 'People serving in departments'),
+                $m('members', 'Members on record, workers and pastors included'), $m('new_members', 'New members'));
         case 'attendance':
             $held = cr_sum($d['attendance'], 'sundays');
-            return array_merge($m('sunday', 'Average Sunday attendance'), $m('main', 'Main church average'), $m('junior', 'Junior Church average'), $m('midweek', 'Midweek average'),
-                $held ? ['Sundays counted: ' . $held] : [], $rows('Sunday average', $d['attendance'], static fn ($r) => $r['main'] === null ? null : $r['main'] + (int) $r['junior']),
+            $gap = cr_junior_gap($d);
+            $mid = cr_filled($d['attendance'], ['midweek']);
+            return array_merge($gap !== '' ? array_merge($m('main', 'Average Sunday attendance in main church'), [$gap . ', so it is not in these averages'])
+                    : array_merge($m('sunday', 'Average Sunday attendance'), $m('main', 'Main church average'), $m('junior', 'Junior Church average')), $m('midweek', 'Midweek average'),
+                $p['kind'] === 'year' && $mid !== [] ? ['Midweek attendance was first recorded in ' . cr_row_name($mid[0], $p)] : [],
+                $held ? ['Sundays counted: ' . $held] : [], $rows('Sunday average', $d['attendance'], 'cr_sunday_of'),
                 $rows('Midweek', $d['attendance'], static fn ($r) => $r['midweek']));
         case 'services':
             return array_merge($rows('First Sunday service', $d['services'], static fn ($r) => $r['one']), $rows('Second Sunday service', $d['services'], static fn ($r) => $r['two']));
@@ -158,14 +166,19 @@ function cr_facts(string $section, array $d, array $p, array $names): array
             foreach (array_slice($d['events'], 0, 25) as $e) {
                 $list[] = cr_safe_title((string) $e['title'], (string) $e['type'], $names) . ($e['date'] ? ' in ' . date('F', strtotime($e['date'])) : '') . ($e['people'] !== null ? ', ' . $e['people'] . ' people' : '');
             }
-            return array_merge($m('events', 'Events held'), $list === [] ? [] : ['Events: ' . implode('; ', $list)]);
+            $counted = count(cr_filled($d['events'], ['people']));
+            return array_merge($m('events', 'Events held'), $counted < count($d['events']) ? ['Events whose attendance was recorded: ' . $counted] : [], $list === [] ? [] : ['Events: ' . implode('; ', $list)]);
         case 'workers':
-            return array_merge($m('workers', 'Workers'), $d['departments'] !== [] ? ['Departments: ' . count($d['departments'])] : [],
-                $d['trainings'] !== [] ? ['Training courses: ' . count($d['trainings']) . ', places taken ' . (int) cr_sum($d['trainings'], 'enrolled') . ', completed ' . (int) cr_sum($d['trainings'], 'completed')] : []);
+            $kinds = cr_training_kinds($d['trainings']);
+            return array_merge($m('workers', 'People serving in departments'), $d['departments'] !== [] ? ['Departments: ' . count($d['departments'])] : [],
+                $rows('Placing workers', array_filter($d['serving'], static fn ($r) => (int) $r['people'] > 0), $people),
+                isset($kinds['Course']) ? [vsprintf('Training courses: %d, places taken %d, completed %d', $kinds['Course'])] : [],
+                isset($kinds[CR_TEST]) ? [vsprintf('Tests, which are not courses: %d, places taken %d, passed %d', $kinds[CR_TEST])] : []);
         case 'outreach':
             return array_merge($m('souls', 'People met in outreach'), $rows('People met', $d['outreach'], static fn ($r) => $r['souls']), $rows('Of the people met', $d['funnel'], $people), $share($d['funnel'], 'met'));
         case 'junior':
-            return array_merge($m('junior', 'Average children in Junior Church'), $rows('Children', $d['attendance'], static fn ($r) => $r['junior']));
+            $gap = cr_junior_gap($d);
+            return array_merge($gap !== '' ? [$gap . ' only'] : [], $m('junior', 'Average children in Junior Church'), $rows('Children', $d['attendance'], static fn ($r) => $r['junior']));
         case 'testimonies':
             return $m('testimonies', 'Testimonies shared');
     }
@@ -182,6 +195,34 @@ function cr_strange_numbers(string $text, array $facts, array $p): array
     $known = array_flip(array_merge($find(implode("\n", $facts)), $find(cr_period_label($p) . ' ' . cr_period_label(cr_period_before($p)))));
     $text = (string) preg_replace('/\b\d+(?:st|nd|rd|th)\b/i', '', $text);
     return array_values(array_unique(array_filter($find($text), static fn ($n) => !isset($known[$n]))));
+}
+
+/**
+ * Figures put beside the wrong name: "2nd Timers 21" when the facts say 26 and
+ * 21 is the 3rd Timers'. cr_strange_numbers() cannot see it, both being facts.
+ * Only a name straight before a number is judged; a name with several figures
+ * (a month) may have any of them.
+ */
+function cr_wrong_labels(string $text, array $facts): array
+{
+    $is = [];
+    foreach ($facts as $line) {
+        preg_match_all('/(?:^|[:,;]\s*)(\d?[\p{L}][\p{L}\p{M}\d \'’-]*?):?\s+(\d[\d,]*)(?=\s*(?:[,;]\s|$))/u', $line, $m, PREG_SET_ORDER);
+        foreach ($m as [, $name, $n]) {
+            $is[mb_strtolower((string) preg_replace('/^of whom /', '', $name))][str_replace(',', '', $n)] = true;
+        }
+    }
+    $wrong = [];
+    foreach ($is as $name => $values) {
+        preg_match_all('/(?<![\p{L}\d])' . preg_quote((string) $name, '/') . ':?\s+(\d[\d,]*)(?![\d%]|st\b|nd\b|rd\b|th\b)/iu', $text, $m);
+        foreach ($m[1] as $n) {
+            $n = rtrim(str_replace(',', '', $n), '.');
+            if (!isset($values[$n])) {
+                $wrong[] = $name . ' ' . $n;
+            }
+        }
+    }
+    return array_values(array_unique($wrong));
 }
 
 /** The sections "Write words" fills: shown, with facts, and not written by a person. */
@@ -251,7 +292,7 @@ function cr_ai_write(PDO $pdo, array $report, int $userId, ?string $only = null)
         if ($text === '') {
             continue;
         }
-        if (cr_strange_numbers($text, $lines, $p) !== []) {
+        if (cr_strange_numbers($text, $lines, $p) !== [] || cr_wrong_labels($text, $lines) !== []) {
             $strange++;
             continue;
         }
@@ -273,5 +314,9 @@ function cr_ai_write(PDO $pdo, array $report, int $userId, ?string $only = null)
 function cr_stale_numbers(array $report, string $key): array
 {
     $s = cr_section($report, $key);
-    return $s['src'] === 'ai' ? cr_strange_numbers($s['body'], cr_facts($key, $report['data'], $report['period'], []), $report['period']) : [];
+    if ($s['src'] !== 'ai') {
+        return [];
+    }
+    $facts = cr_facts($key, $report['data'], $report['period'], []);
+    return array_values(array_unique(array_merge(cr_strange_numbers($s['body'], $facts, $report['period']), cr_wrong_labels($s['body'], $facts))));
 }

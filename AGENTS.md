@@ -1762,6 +1762,16 @@ says what each file does). Schema `20261231120000_church_reports.sql`, permissio
 - **Ask each number the way its module does**: Sundays through `dash_sunday_counts()`, visits through
   `assim_attendance_union_sql()`, workers through `dash_workforce()`. Do not add a second way to count.
   `cr_rows()` forgives only a missing table or column; any other failure must stop the report.
+- **Every worker and pastor is first of all a member** (owner, 1 Jan 2027): Members counts all three, "of whom workers"
+  and "of whom pastors" are inside it (`CR_WITHIN_MEMBERS`), and `cr_register()` is the only total of that table.
+  Non-members are their own row, never called visitors.
+- **Workers per department come from the roster of the ministry year that covers the period's end** (`cr_workers()`).
+  The night a year ends `permissions_daily.php` sets every seat's `is_active` to 0, so a year that has ended is read by
+  `ministry_year_id` + `roster_status`, rolled over or not. Reading the live roster emptied the first annual report.
+- **Junior Church joins the Sunday average only when it was taken on most of the Sundays** (`cr_junior_joins()`); else the
+  headline is main church alone and says so. Averages are made from the services (`exact`), not from rounded months.
+- **A test is not a course** (`cr_training_kinds()`), and only a course can be "still to be completed".
+- **The AI's figures are checked by name too** (`cr_wrong_labels()`): "2nd Timers 21" is refused when 21 is the 3rd Timers'.
 - **No money and no personal details in it** (owner, 31 Dec 2026). Testimonies are public ones, unsigned.
 - **Never mix `users.spiritual_status` and `user_status_history` in one COALESCE / IN**: their collations can differ
   and MariaDB refuses. `cr_status_sql()` shows how.

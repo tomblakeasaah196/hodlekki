@@ -50,8 +50,9 @@ const CR_TABLES = [
         'cols' => ['date' => ['Date', 'date'], 'title' => ['Event', 'text'], 'type' => ['Kind', 'text'], 'registered' => ['Registered', 'int'], 'people' => ['Attendance', 'int']]],
     'departments' => ['title' => 'Departments', 'section' => 'workers', 'kind' => 'list',
         'cols' => ['name' => ['Department', 'text'], 'people' => ['Workers', 'int']]],
+    'serving' => ['title' => 'Placing workers', 'section' => 'workers', 'kind' => 'fixed', 'cols' => ['people' => ['People', 'int']]],
     'trainings' => ['title' => 'Trainings', 'section' => 'workers', 'kind' => 'list',
-        'cols' => ['title' => ['Training', 'text'], 'enrolled' => ['Joined', 'int'], 'completed' => ['Completed', 'int']]],
+        'cols' => ['title' => ['Training', 'text'], 'kind' => ['Kind', 'text'], 'enrolled' => ['Joined', 'int'], 'completed' => ['Completed', 'int']]],
     'outreach' => ['title' => 'People reached', 'section' => 'outreach', 'kind' => 'fixed', 'cols' => ['souls' => ['People reached', 'int']]],
     'funnel' => ['title' => 'Outreach follow-up', 'section' => 'outreach', 'kind' => 'fixed', 'cols' => ['people' => ['People', 'int']]],
     'testimonies' => ['title' => 'Testimonies', 'section' => 'testimonies', 'kind' => 'list',
@@ -65,9 +66,17 @@ const CR_TOTALS = [
     'main' => ['Main church, Sunday average', true], 'junior' => ['Junior Church, Sunday average', true],
     'midweek' => ['Midweek average', true], 'first' => ['First timers', true], 'second' => ['Came a 2nd time', true],
     'events' => ['Events held', true], 'souls' => ['People reached', true],
-    'workers' => ['Workers', false], 'members' => ['Members and workers on record', false],
+    'workers' => ['Serving in a department', false], 'members' => ['Members on record', false],
     'new_members' => ['New members', false], 'testimonies' => ['Testimonies shared', false],
 ];
+
+/** Rows of 'people' already inside Members: every worker and pastor is first of all a member (owner, 1 Jan 2027). */
+const CR_WITHIN_MEMBERS = ['worker', 'pastor'];
+
+/** Junior Church joins the Sunday average only when it was taken on this share of the Sundays. */
+const CR_JUNIOR_SHARE = 0.75;
+
+const CR_TEST = 'Test';   // a training that is only a test: its "completed" are the people who passed
 
 /** The report's sections, in order, with the heading each starts with. */
 const CR_SECTIONS = [
@@ -89,7 +98,7 @@ const CR_SECTIONS = [
  * Raise this when cr_figures() learns to count something new: a report made
  * with an older number is counted again when it is next opened (cr_current()).
  */
-const CR_FIGURES_V = 2;
+const CR_FIGURES_V = 3;
 
 function cr_ready(PDO $pdo): bool
 {
