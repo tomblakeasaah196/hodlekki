@@ -18,6 +18,8 @@
 // Plain PDO and portable SQL (no NOW(), no FIELD()), so tests/department_
 // attendance_test.php can run it against SQLite.
 
+require_once __DIR__ . '/assimilation_helpers.php';   // assim_clock_in_day()
+
 /**
  * Open events to take attendance for, newest first (the same list the Events
  * Attendance tab offers: not closed, latest 50).
@@ -313,7 +315,7 @@ function dept_att_mark(PDO $pdo, int $eventId, int $userId, int $byId, int $year
     $pdo->prepare(
         "INSERT INTO attendance (event_id, user_id, status, check_in_time, checked_in_by, attendance_date)
          VALUES (?, ?, 'Present', ?, ?, ?)"
-    )->execute([$eventId, $userId, $now, $byId, substr($now, 0, 10)]);
+    )->execute([$eventId, $userId, $now, $byId, assim_clock_in_day($event, substr($now, 0, 10))]);
 
     // Same as the Events screen: a Sunday clock-in can move a Timer up the ladder.
     if (function_exists('ladder_advance_user')) {

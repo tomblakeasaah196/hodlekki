@@ -41,7 +41,7 @@ return [
     '/assets/ui/js/pages/event-qr.js' => '20501c8b112c',
     '/assets/ui/js/pages/event-report.js' => 'd77ec21cb008',
     '/assets/ui/js/pages/events-analytics.js' => '95f49a28d9c9',
-    '/assets/ui/js/pages/events-attendance.js' => '8a26299449ec',
+    '/assets/ui/js/pages/events-attendance.js' => '4dbbffb27312',
     '/assets/ui/js/pages/events.js' => 'f046f082b690',
     '/assets/ui/js/pages/exam-take.js' => '8dfb73daeb0e',
     '/assets/ui/js/pages/exams-ai.js' => 'a304cb73c451',

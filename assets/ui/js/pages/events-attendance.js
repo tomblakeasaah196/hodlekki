@@ -21,7 +21,7 @@
     var select = $('#att-event');
     var search = $('#att-search');
     var pop = $('#att-pop');
-    var att = { eventId: '', roster: null, kpis: null, popOpen: false, verify: null, wiz: null };
+    var att = { eventId: '', roster: null, kpis: null, popOpen: false, verify: null, wiz: null, otherDayOk: '' };
     var restored = false;
 
     /** The full name on the record: first, middle (optional), last. */
@@ -57,6 +57,7 @@
         att.eventId = id || '';
         att.kpis = null;
         att.roster = null;
+        att.otherDayOk = '';
         closePop();
         persist(att.eventId);
         $('#att-none').hidden = !!att.eventId;
@@ -256,18 +257,36 @@
         return att.roster.pending.concat(att.roster.checkedIn).filter(function (p) { return Number(p.id) === Number(uid); })[0] || null;
     }
 
-    /** Clocks someone in; resolves with the API's reply (or null), and always refreshes. */
-    function clockIn(uid, nm) {
-        if (!att.eventId) { HOD.toast('Choose an event first.', 'warning'); return Promise.resolve(null); }
-        return EV.api('mark_attendance', { event_id: att.eventId, user_id: uid }, { quiet: true }).then(function (res) {
-            HOD.toast(nm + ' clocked in' + (res.clock_time ? ' at ' + res.clock_time : '') + '.', 'success');
+    /** One clock-in. An event of another day while a service is on today is asked about first, once per event. */
+    function sendClockIn(eventId, uid, nm) {
+        var data = { event_id: eventId, user_id: uid };
+        if (att.otherDayOk === eventId) data.other_day = '1';
+        return EV.api('mark_attendance', data, { quiet: true }).then(function (res) {
+            HOD.toast(nm + ' clocked in' + (res.clock_day ? ' for ' + res.clock_day : (res.clock_time ? ' at ' + res.clock_time : '')) + '.', 'success');
             return res;
         }, function (err) {
             var r = err.response;
+            if (r && r.code === 'other_day' && !data.other_day) {
+                return HOD.confirm({
+                    title: 'Clock in for ' + r.day + '?',
+                    message: 'You have another day\'s service open. Today\'s has its own list.',
+                    confirmLabel: 'Use ' + r.day
+                }).then(function (ok) {
+                    if (!ok) { HOD.toast('Not clocked in. Choose today\'s service.', 'warning'); return null; }
+                    att.otherDayOk = eventId;
+                    return sendClockIn(eventId, uid, nm);
+                });
+            }
             if (r && r.status === 'warning') { HOD.toast(r.message, 'warning'); return r; }
             HOD.toast(err.message || 'Could not clock in.', 'danger');
             return null;
-        }).then(function (res) { refreshAll(); return res; });
+        });
+    }
+
+    /** Clocks someone in; resolves with the API's reply (or null), and always refreshes. */
+    function clockIn(uid, nm) {
+        if (!att.eventId) { HOD.toast('Choose an event first.', 'warning'); return Promise.resolve(null); }
+        return sendClockIn(att.eventId, uid, nm).then(function (res) { refreshAll(); return res; });
     }
 
     function clockOut(uid, nm) {
@@ -844,7 +863,7 @@
         var line1, line2;
         if (res && res.status === 'success') {
             line1 = existing ? 'Their profile is clocked in.' : 'Profile made and clocked in.';
-            line2 = res.clock_time ? 'At ' + res.clock_time + ', in the Checked in list.' : 'In the Checked in list.';
+            line2 = res.clock_day ? 'For ' + res.clock_day + ', in the Checked in list.' : res.clock_time ? 'At ' + res.clock_time + ', in the Checked in list.' : 'In the Checked in list.';
         } else if (res && res.status === 'warning') {
             line1 = existing ? 'Profile kept.' : 'Profile made.';
             line2 = res.message || 'They were already checked in.';

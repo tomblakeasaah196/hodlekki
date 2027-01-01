@@ -127,6 +127,29 @@ function assim_attendance_union_sql(array $event_categories = [], array $user_id
     )";
 }
 
+// The day a clock-in at $event (event_date, end_date) counts for: today while
+// the event is on, else the event's own day, its last one when it ran for
+// several. Attendance typed in later, or after midnight at a night service,
+// belongs to the service. Stamped with the day it was typed, it fell on a day
+// with no service and the union above, the ladder and every report missed it.
+// check_in_time stays the moment it was typed.
+function assim_clock_in_day(array $event, string $today): string {
+    $start = substr((string) ($event['event_date'] ?? ''), 0, 10);
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/D', $start)) return $today;
+    $end = max($start, substr(trim((string) ($event['end_date'] ?? '')), 0, 10));   // '' and '0000-00-00' too
+    return $today < $start ? $start : min($today, $end);
+}
+
+// Is a DIFFERENT Sunday or Midweek service on, on $day? Then a clock-in at an
+// event of another day is usually last week's service left open on the screen,
+// so the Events screen asks first.
+function assim_other_service_on(PDO $pdo, string $day, int $event_id): bool {
+    $stmt = $pdo->prepare("SELECT 1 FROM events WHERE REPLACE(event_category, ' ', '_') IN ('Sunday_Service', 'Midweek_Service')
+                            AND DATE(event_date) = ? AND id <> ? AND COALESCE(is_closed, 0) = 0 LIMIT 1");
+    $stmt->execute([$day, $event_id]);
+    return (bool) $stmt->fetchColumn();
+}
+
 // What a person came to on each day: (user_id, attended_on, title, category),
 // one row per event. The same two halves and conditions as the union above,
 // joined to events. It NAMES the days the union counts and never counts

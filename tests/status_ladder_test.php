@@ -52,7 +52,7 @@ function sl_db(bool $withHistory = true): PDO
     $pdo->exec("CREATE TABLE users (
         id INTEGER PRIMARY KEY, first_name TEXT, last_name TEXT, gender TEXT, phone TEXT,
         spiritual_status TEXT, attendance_status TEXT, awol_exempt INTEGER NOT NULL DEFAULT 0)");
-    $pdo->exec("CREATE TABLE events (id INTEGER PRIMARY KEY, title TEXT, event_category TEXT, event_date TEXT)");
+    $pdo->exec("CREATE TABLE events (id INTEGER PRIMARY KEY, title TEXT, event_category TEXT, event_date TEXT, is_closed INTEGER DEFAULT 0)");
     $pdo->exec("CREATE TABLE attendance (id INTEGER PRIMARY KEY, event_id INTEGER, user_id INTEGER, status TEXT,
         attendance_date TEXT, check_in_time TEXT)");
     $pdo->exec("CREATE TABLE checkins (id INTEGER PRIMARY KEY, event_id INTEGER, user_id INTEGER, checkin_date TEXT,
@@ -228,6 +228,40 @@ echo "\nThe ladder: 1, 2, 3 Sundays, then Visitor\n";
     ok('mark_attendance takes the attendance id before it calls the ladder, and looks the time up by it',
         (bool) preg_match('/\$attStmt->execute\([^;]*;\s*(\/\/[^\n]*\n\s*)*\$attendanceId = \$pdo->lastInsertId\(\);[\s\S]{0,300}ladder_advance_user\(\$pdo, \(int\) \$target_user_id\);[\s\S]{0,300}\$timeStmt->execute\(\[\$attendanceId\]\)/', $api)
         && str_contains($api, "\$timeData['time_format'] ?? date('h:i A')"));
+}
+
+// ---------------------------------------------------------------------------
+echo "\nThe day a clock-in counts for\n";
+// ---------------------------------------------------------------------------
+{
+    $one = ['event_date' => '2026-10-04 09:30:00', 'end_date' => null];
+    same('on the day: today', '2026-10-04', assim_clock_in_day($one, '2026-10-04'));
+    same('typed on Monday: the Sunday', '2026-10-04', assim_clock_in_day($one, '2026-10-05'));
+    same('an empty end date is one day', '2026-10-04', assim_clock_in_day(['end_date' => ''] + $one, '2026-10-05'));
+    same('typed the day before: the Sunday', '2026-10-04', assim_clock_in_day($one, '2026-10-03'));
+    same('after midnight at a night service: the night it began', '2026-12-31', assim_clock_in_day(['event_date' => '2026-12-31 22:00:00', 'end_date' => null], '2027-01-01'));
+    $days = ['event_date' => '2026-08-08 10:00:00', 'end_date' => '2026-08-10'];
+    same('the second day of a conference: that day', '2026-08-09', assim_clock_in_day($days, '2026-08-09'));
+    same('typed after it ended: its last day', '2026-08-10', assim_clock_in_day($days, '2026-08-20'));
+    same('an event with no date: today', '2026-10-05', assim_clock_in_day(['event_date' => null], '2026-10-05'));
+
+    $pdo = sl_db();
+    $sun = sl_sundays($pdo, $SUNDAYS);
+    $mid = sl_event($pdo, '2026-10-08', 'Midweek_Service');
+    ok('last week\'s service open on a Sunday is asked about', assim_other_service_on($pdo, '2026-10-11', $mid) && assim_other_service_on($pdo, '2026-10-11', $sun['2026-10-04']));
+    ok('today\'s own service is not', !assim_other_service_on($pdo, '2026-10-11', $sun['2026-10-11']));
+    ok('a late entry on a day with no service is not', !assim_other_service_on($pdo, '2026-10-12', $sun['2026-10-11']));
+
+    sl_user($pdo, 14, '1st_Timer');
+    sl_present($pdo, 14, $sun['2026-10-04'], '2026-10-04');
+    sl_present($pdo, 14, $sun['2026-10-11'], assim_clock_in_day(['event_date' => '2026-10-11 09:30:00'], '2026-10-12'));
+    ladder_advance_user($pdo, 14);
+    same('a Sunday typed in on Monday counts as that Sunday', [2, '2nd_Timer'], [ladder_sunday_counts($pdo, [14])[14], sl_status($pdo, 14)]);
+
+    $api = (string) file_get_contents(__DIR__ . '/../api/events_api.php');
+    ok('Events stamps the service\'s day', str_contains($api, '$attStmt->execute([$event_id, $target_user_id, $user_id, $day]);') && str_contains($api, 'assim_clock_in_day($wkEvent, $today)'));
+    ok('…and asks before another day\'s service', str_contains($api, "'code' => 'other_day'")
+        && str_contains((string) file_get_contents(__DIR__ . '/../assets/ui/js/pages/events-attendance.js'), "r.code === 'other_day'"));
 }
 
 // ---------------------------------------------------------------------------
