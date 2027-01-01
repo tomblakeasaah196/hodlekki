@@ -220,6 +220,12 @@ never treat it as proof the engine behaves.
   `checkins` and `attendance`, one row per person per calendar day. Do not
   query either table directly for attendance history; the two disagree on
   their own.
+- **Anything that writes an `attendance` row** sets `attendance_date` with
+  `assim_clock_in_day()`: the service's own day, never the day it was typed
+  (31 late entries of 2026 fell on weekdays and no report counted them; put
+  right by hand on 1 Jan 2027). `check_in_time` stays the moment it was typed.
+  Events asks before clocking in at another day's event while a service is on
+  (`other_day`): the screen remembers the last event opened.
 - **New cron job:** `cron/<name>.php`, CLI-only guard, and document the
   crontab line in the README.
 - **Links that leave the browser** (QR codes, SMS, push, emails, posters,

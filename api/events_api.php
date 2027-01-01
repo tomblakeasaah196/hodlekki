@@ -562,10 +562,14 @@ try {
 
             // A Workers' Meeting (the category, not just a title) takes only people serving
             // on a live department roster.
-            $wkStmt = $pdo->prepare("SELECT event_category, title FROM events WHERE id = ?");
+            $wkStmt = $pdo->prepare("SELECT event_category, title, event_date, end_date FROM events WHERE id = ?");
             $wkStmt->execute([$event_id]);
             $wkEvent = $wkStmt->fetch(PDO::FETCH_ASSOC);
-            if ($wkEvent && dept_att_workers_only($wkEvent, true) && !dept_att_is_worker($pdo, (int) $target_user_id)) {
+            if (!$wkEvent) {
+                echo json_encode(['status' => 'error', 'message' => 'Event not found.']);
+                exit;
+            }
+            if (dept_att_workers_only($wkEvent, true) && !dept_att_is_worker($pdo, (int) $target_user_id)) {
                 echo json_encode(['status' => 'error', 'message' => 'This meeting is for workers. They are not on a department roster.']);
                 exit;
             }
@@ -578,12 +582,21 @@ try {
                 exit;
             }
 
-            // Dedup 2: already checked in today via the QR check-in system
+            // The service's own day, not the day it is typed (assim_clock_in_day()).
             $today = date('Y-m-d');
+            $day = assim_clock_in_day($wkEvent, $today);
+            $dayText = date('j M', strtotime($day));
+            if ($day !== $today && ($_POST['other_day'] ?? '') !== '1' && assim_other_service_on($pdo, $today, (int) $event_id)) {
+                echo json_encode(['status' => 'confirm', 'code' => 'other_day', 'day' => $dayText,
+                    'message' => "This service is for {$dayText}. Choose today's service."]);
+                exit;
+            }
+
+            // Dedup 2: already checked in that day via the QR check-in system
             $ciStmt = $pdo->prepare("SELECT id FROM checkins WHERE event_id = ? AND user_id = ? AND checkin_date = ?");
-            $ciStmt->execute([$event_id, $target_user_id, $today]);
+            $ciStmt->execute([$event_id, $target_user_id, $day]);
             if ($ciStmt->fetch()) {
-                echo json_encode(['status' => 'warning', 'message' => 'User already checked in via QR check-in today.']);
+                echo json_encode(['status' => 'warning', 'message' => 'Already checked in by QR.']);
                 exit;
             }
 
@@ -591,7 +604,7 @@ try {
                 INSERT INTO attendance (event_id, user_id, status, check_in_time, checked_in_by, attendance_date)
                 VALUES (?, ?, 'Present', NOW(), ?, ?)
             ");
-            $attStmt->execute([$event_id, $target_user_id, $user_id, $today]);
+            $attStmt->execute([$event_id, $target_user_id, $user_id, $day]);
             // Taken now: a promotion below inserts a user_status_history row, which
             // moves lastInsertId() off this attendance row.
             $attendanceId = $pdo->lastInsertId();
@@ -603,7 +616,8 @@ try {
             $timeStmt->execute([$attendanceId]);
             $timeData = $timeStmt->fetch(PDO::FETCH_ASSOC);
 
-            echo json_encode(['status' => 'success', 'message' => 'Attendance logged successfully.', 'clock_time' => $timeData['time_format'] ?? date('h:i A')]);
+            echo json_encode(['status' => 'success', 'message' => 'Attendance logged successfully.', 'clock_time' => $timeData['time_format'] ?? date('h:i A'),
+                'clock_day' => $day !== $today ? $dayText : null]);
             break;
 
         // =====================================================================================
