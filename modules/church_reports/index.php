@@ -80,14 +80,16 @@ $grid = static function (string $table) use ($report, $cell, $listRow): string {
         return '';
     }
     $info = match ($table) {
-        'people' => 'Everyone in Congregation at the end of the period, except those who moved away or joined another church.',
+        'people' => 'Everyone in Congregation at the end of the period, except those who moved away or joined another church. Workers and pastors are members first, so they are inside Members.',
         'growth' => 'Counted on the day each person was entered in the app, so a list entered in one go shows as one tall month.',
         'sources' => 'What each first timer answered on the welcome form.',
-        'attendance' => 'Averages for the services held. Leave a box blank when nothing was recorded: it prints as a dash, not as zero. Junior Church is counted beside main church.',
+        'attendance' => 'Averages for the services held. Leave a box blank when nothing was recorded: it prints as a dash, not as zero. Junior Church is added to the Sunday average when it was taken on most of the Sundays.',
         'services' => 'Filled in only when two Sunday services were recorded on the same day.',
         'newcomers' => 'People by the Sunday they came for the 1st, 2nd and 3rd time, from clock-ins. Someone moved to Member by hand before 22 November 2026, or never clocked in, cannot be traced here.',
         'events' => 'Everything in Events except services and tribe, department and class meetings, with Special Events.',
-        'departments' => 'Someone in two departments is in both rows, and once in the church total.',
+        'departments' => 'Someone in two departments is in both rows, and once in the church total. From the Departments roster of that ministry year.',
+        'serving' => 'Workers without a department are marked Worker in Congregation but are on no roster this ministry year.',
+        'trainings' => 'Type Test under Kind for a test: its completed are those who passed.',
         'testimonies' => 'Public testimonies, unsigned. Take out anything that names a child.',
         'totals' => 'The greyed figures are worked out from the tables below. Type what the app does not know, such as last year.',
         default => '',

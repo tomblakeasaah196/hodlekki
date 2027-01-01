@@ -166,6 +166,10 @@ function cr_effective(array $figures, array $edits): array
             foreach ($edits[$name]['cells'][$row['key']] ?? [] as $col => $v) {
                 if (array_key_exists($col, $row) && isset($t['cols'][$col])) {
                     $row[$col] = $v;
+                    // A typed average, or number of services, replaces what the app worked it out from.
+                    foreach (['sundays' => ['main', 'junior'], 'midweeks' => ['midweek']][$col] ?? [$col] as $c) {
+                        unset($row['exact'][$c]);
+                    }
                 }
             }
         }
@@ -236,9 +240,11 @@ function cr_edits_from(array $figures, array $had, array $posted): array
 /**
  * The headline numbers: [key => [label, now, before, change %, on]]. The worked
  * out ones follow the tables, so a typed month moves the total with it.
- * 'sunday' joins main church and Junior Church; when only one of the periods
- * has Junior Church the change is on main church alone (church_compare_on()'s
- * rule) and 'on' says so.
+ * 'sunday' joins main church and Junior Church when Junior Church was taken on
+ * most of the Sundays (cr_junior_joins()); when it was not, the figure is main
+ * church alone and 'of' says so. When only one of the periods has Junior
+ * Church the change is on main church alone (church_compare_on()'s rule) and
+ * 'on' says so.
  */
 function cr_summary(array $d): array
 {
@@ -255,16 +261,38 @@ function cr_summary(array $d): array
         $n = $worked ? $now[$k] : ($typed[$k]['now'] ?? null);
         $out[$k] = ['label' => $label, 'now' => $n, 'before' => $before($k), 'change' => $change($before($k), $n), 'on' => null];
     }
-    $both = $now['junior'] !== null && $before('junior') !== null;
-    $neither = $now['junior'] === null && $before('junior') === null;
     $main = $now['main'];
     $wasMain = $before('main');
-    $like = $both || $neither;
-    $out['sunday'] = ['label' => 'Sunday average', 'now' => $main === null ? $now['junior'] : $main + (int) $now['junior'],
-        'before' => $wasMain === null ? null : $wasMain + (int) $before('junior'),
-        'change' => $like && $main !== null && $wasMain !== null ? $change($wasMain + (int) $before('junior'), $main + (int) $now['junior']) : $change($wasMain, $main),
-        'on' => $like ? null : 'main church'];
+    $joins = cr_junior_joins($d['attendance']);
+    $both = $joins && $before('junior') !== null;
+    $like = $both || ($now['junior'] === null && $before('junior') === null);
+    $out['sunday'] = ['label' => 'Sunday average', 'now' => $main === null ? $now['junior'] : $main + ($joins ? (int) $now['junior'] : 0),
+        'before' => $wasMain === null ? null : $wasMain + ($both ? (int) $before('junior') : 0),
+        'change' => $both && $main !== null && $wasMain !== null ? $change($wasMain + (int) $before('junior'), $main + (int) $now['junior']) : $change($wasMain, $main),
+        'on' => $like ? null : 'main church',
+        'of' => $main === null || $joins || $now['junior'] === null ? null : 'main church'];
     return $out;
+}
+
+/** Everybody on the register: workers and pastors are inside Members, so they are not added again. */
+function cr_register(array $people): int
+{
+    return (int) cr_sum(array_filter($people, static fn (array $r): bool => !in_array($r['key'], CR_WITHIN_MEMBERS, true)), 'people');
+}
+
+/** "The register was started in March…" when it began inside the period: its first names are the church as it was, not growth. */
+function cr_register_began(array $d, array $p): string
+{
+    $rows = cr_filled($d['growth'], ['people']);
+    return $rows === [] || $rows[0]['key'] === $d['growth'][0]['key'] ? ''
+        : 'The register was started in ' . cr_row_name($rows[0], $p) . ', so the first names added were people already in church';
+}
+
+/** "main church alone: Junior Church was taken on 1 of 50 Sundays", or '' when it was taken on most of them. */
+function cr_junior_gap(array $d): string
+{
+    [$taken, $held] = cr_junior_taken($d['attendance']);
+    return $taken === 0 || cr_junior_joins($d['attendance']) ? '' : 'Junior Church was recorded on ' . cr_n($taken) . ' of ' . cr_count($held, 'Sunday', 'Sundays');
 }
 
 /** The rows of a table that have at least one figure. */
@@ -316,7 +344,7 @@ function cr_section_has_data(string $section, array $d): bool
         'services' => cr_filled($d['services'], ['two']) !== [],
         'newcomers' => (int) $s['first']['now'] > 0 || $s['second']['now'] > 0,
         'events' => $d['events'] !== [],
-        'workers' => (int) $s['workers']['now'] > 0 || $d['departments'] !== [] || $d['trainings'] !== [],
+        'workers' => (int) $s['workers']['now'] > 0 || $d['departments'] !== [] || $d['trainings'] !== [] || cr_sum($d['serving'], 'people') > 0,
         'outreach' => (int) $s['souls']['now'] > 0,
         'junior' => $s['junior']['now'] !== null,
         'testimonies' => $d['testimonies'] !== [],
@@ -455,13 +483,30 @@ function cr_ahead_points(array $d): array
     if (($n = (int) $s['members']['now'] - (int) $s['workers']['now']) > 0 && (int) $s['workers']['now'] > 0) {
         $t[] = 'Help more members find a place to serve; ' . cr_count($s['workers']['now'], 'person serves', 'people serve') . ' in a department today.';
     }
-    if (($n = (int) cr_sum($d['trainings'], 'enrolled') - (int) cr_sum($d['trainings'], 'completed')) > 0) {
+    if (($n = $of('serving', 'unplaced')) > 0) {
+        $t[] = 'Place the ' . cr_count($n, 'worker', 'workers') . ' who ' . ($n === 1 ? 'is' : 'are') . ' not in a department yet.';
+    }
+    $courses = array_filter($d['trainings'], static fn ($r) => $r['kind'] !== CR_TEST);   // a test that is over cannot be completed
+    if (($n = (int) cr_sum($courses, 'enrolled') - (int) cr_sum($courses, 'completed')) > 0) {
         $t[] = 'See our trainings through to completion; ' . cr_count($n, 'place is', 'places are') . ' still to be completed.';
     }
     if ($t === [] && (int) $s['members']['now'] > 0) {
         $t[] = 'Keep caring for the ' . cr_count($s['members']['now'], 'member', 'members') . ' on our register.';
     }
-    return array_slice($t, 0, 5);
+    return array_slice($t, 0, 6);
+}
+
+/** Trainings by kind: [kind => [how many, places taken, completed]]; courses first. */
+function cr_training_kinds(array $rows): array
+{
+    $out = [];
+    foreach (['Course', CR_TEST] as $kind) {
+        $of = array_filter($rows, static fn ($r) => ($r['kind'] === CR_TEST) === ($kind === CR_TEST));   // a kind nobody typed is a course
+        if ($of !== []) {
+            $out[$kind] = [count($of), (int) cr_sum($of, 'enrolled'), (int) cr_sum($of, 'completed')];
+        }
+    }
+    return $out;
 }
 
 /** Is it recorded for at least half the people? With less, a breakdown would mislead. */
@@ -482,7 +527,8 @@ function cr_app_words(string $section, array $d, array $p): string
 {
     $s = cr_summary($d);
     $when = 'In ' . cr_period_label($p);
-    $sun = static fn (array $r): ?int => $r['main'] === null ? null : $r['main'] + (int) $r['junior'];
+    $sun = 'cr_sunday_of';
+    $where = $s['sunday']['of'] ? ' in ' . $s['sunday']['of'] : '';
     $year = $p['kind'] === 'year';
     $t = [];
     switch ($section) {
@@ -491,7 +537,7 @@ function cr_app_words(string $section, array $d, array $p): string
                 break;
             }
             // The message names the two figures that matter most; At a glance has the rest.
-            $about = $s['sunday']['now'] !== null ? 'An average of ' . cr_count($s['sunday']['now'], 'person', 'people') . ' worshipped with us each Sunday' . cr_change_words($s['sunday'], $p)
+            $about = $s['sunday']['now'] !== null ? 'An average of ' . cr_count($s['sunday']['now'], 'person', 'people') . ' worshipped with us' . $where . ' each Sunday' . cr_change_words($s['sunday'], $p)
                 . ((int) $s['first']['now'] > 0 ? ', and God gave us ' . cr_count($s['first']['now'], 'first timer', 'first timers') . ' to welcome' : '') . '.'
                 : ((int) $s['first']['now'] > 0 ? 'God gave us ' . cr_count($s['first']['now'], 'first timer', 'first timers') . ' to welcome.' : '');
             return "Dear leaders,\n\nGrace and peace to you. It is my joy to present the " . ($year ? 'annual' : 'monthly') . ' report of ' . CR_CHURCH . ' for ' . cr_period_label($p) . '.'
@@ -501,14 +547,22 @@ function cr_app_words(string $section, array $d, array $p): string
             $points = cr_ahead_points($d);
             return $points === [] ? '' : 'From the figures in this report, these are our priorities for the ' . ($year ? 'year' : 'month') . " ahead.\n\n" . implode("\n\n", $points);
         case 'people':
-            $who = array_filter($d['people'], static fn ($r) => (int) $r['people'] > 0);
-            if ($n = (int) cr_sum($d['people'], 'people')) {
+            $who = array_filter($d['people'], static fn ($r) => (int) $r['people'] > 0 && !in_array($r['key'], CR_WITHIN_MEMBERS, true));
+            if ($n = cr_register($d['people'])) {
                 $parts = array_map(static fn ($r) => cr_n($r['people']) . ' ' . ((int) $r['people'] === 1 ? rtrim(lcfirst($r['label']), 's') : lcfirst($r['label'])), array_values($who));
                 $last = array_pop($parts);
                 $t[] = cr_count($n, 'person is', 'people are') . ' on our register: ' . ($parts === [] ? '' : implode(', ', $parts) . ' and ') . $last . '.';
+                $in = array_column($d['people'], 'people', 'key');
+                $serve = array_filter([(int) ($in['worker'] ?? 0) > 0 ? cr_count($in['worker'], 'worker', 'workers') : '', (int) ($in['pastor'] ?? 0) > 0 ? cr_count($in['pastor'], 'pastor', 'pastors') : '']);
+                if ($serve !== [] && (int) ($in['member'] ?? 0) > 0) {
+                    $t[] = 'The members include ' . implode(' and ', $serve) . '.';
+                }
             }
             if ($g = (int) cr_sum($d['growth'], 'people')) {
                 $t[] = cr_count($g, 'person was', 'people were') . ' added to ' . ($t === [] ? 'our register ' : 'it ') . lcfirst($when) . '.';
+                if (($began = cr_register_began($d, $p)) !== '') {
+                    $t[] = $began . '.';
+                }
             }
             $g = array_column($d['gender'], 'people', 'key');
             if (cr_well_known($d['gender'])) {
@@ -520,7 +574,7 @@ function cr_app_words(string $section, array $d, array $p): string
             break;
         case 'summary':
             if ($s['sunday']['now'] !== null) {
-                $t[] = $when . ', an average of ' . cr_n($s['sunday']['now']) . ' people worshipped with us each Sunday' . cr_change_words($s['sunday'], $p) . '.';
+                $t[] = $when . ', an average of ' . cr_n($s['sunday']['now']) . ' people worshipped with us' . $where . ' each Sunday' . cr_change_words($s['sunday'], $p) . '.';
             }
             if ((int) $s['first']['now'] > 0) {
                 $t[] = 'We welcomed ' . cr_count($s['first']['now'], 'first timer', 'first timers') . cr_change_words($s['first'], $p)
@@ -533,16 +587,18 @@ function cr_app_words(string $section, array $d, array $p): string
                 $t[] = 'Our outreach teams met ' . cr_count($s['souls']['now'], 'person', 'people') . '.';
             }
             if ((int) $s['workers']['now'] > 0) {
-                $t[] = cr_count($s['workers']['now'], 'person serves', 'people serve') . ' in our departments' . ((int) $s['members']['now'] > 0 ? ', and ' . cr_count($s['members']['now'], 'member and worker is', 'members and workers are') . ' on our register' : '') . '.';
+                $t[] = cr_count($s['workers']['now'], 'person serves', 'people serve') . ' in our departments' . ((int) $s['members']['now'] > 0 ? ', and ' . cr_count($s['members']['now'], 'member is', 'members are') . ' on our register' : '') . '.';
             } elseif ((int) $s['members']['now'] > 0) {
-                $t[] = cr_count($s['members']['now'], 'member and worker is', 'members and workers are') . ' on our register.';
+                $t[] = cr_count($s['members']['now'], 'member is', 'members are') . ' on our register.';
             }
             break;
         case 'attendance':
             $held = cr_sum($d['attendance'], 'sundays');
             if ($s['sunday']['now'] !== null) {
-                $t[] = 'Attendance averaged ' . cr_n($s['sunday']['now']) . ($held ? ' over ' . cr_count($held, 'Sunday', 'Sundays') : ' on Sundays') . cr_change_words($s['sunday'], $p) . '.';
-                if ($s['junior']['now'] !== null && $s['main']['now'] !== null) {
+                $t[] = 'Attendance averaged ' . cr_n($s['sunday']['now']) . $where . ($held ? ' over ' . cr_count($held, 'Sunday', 'Sundays') : ' on Sundays') . cr_change_words($s['sunday'], $p) . '.';
+                if (($gap = cr_junior_gap($d)) !== '') {
+                    $t[] = $gap . ', so it is not added here.';
+                } elseif ($s['junior']['now'] !== null && $s['main']['now'] !== null) {
                     $t[] = 'That is ' . cr_n($s['main']['now']) . ' in main church and ' . cr_n($s['junior']['now']) . ' in Junior Church.';
                 }
             }
@@ -551,6 +607,10 @@ function cr_app_words(string $section, array $d, array $p): string
             }
             if ($s['midweek']['now'] !== null) {
                 $t[] = 'Midweek services averaged ' . cr_n($s['midweek']['now']) . cr_change_words($s['midweek'], $p) . '.';
+                $mid = cr_filled($d['attendance'], ['midweek']);
+                if ($year && $mid[0]['key'] !== (cr_filled($d['attendance'], ['main'])[0]['key'] ?? null)) {
+                    $t[] = 'Midweek attendance was first recorded in ' . cr_row_name($mid[0], $p) . '.';
+                }
             }
             // A year that starts part way says so, before anyone reads the gap as nobody coming.
             $kept = cr_filled($d['attendance'], ['main', 'junior', 'midweek']);
@@ -595,6 +655,10 @@ function cr_app_words(string $section, array $d, array $p): string
                 if ($n = (int) cr_sum($d['events'], 'registered')) {
                     $t[] = cr_count($n, 'person', 'people') . ' registered ahead.';
                 }
+                $counted = count(cr_filled($d['events'], ['people']));
+                if ($counted > 0 && $counted < count($d['events'])) {
+                    $t[] = 'Attendance was recorded at ' . cr_n($counted) . ' of them.';
+                }
             }
             break;
         case 'workers':
@@ -604,9 +668,17 @@ function cr_app_words(string $section, array $d, array $p): string
                     $t[] = 'The largest is ' . $top['name'] . ', with ' . cr_n($top['people']) . '.';
                 }
             }
-            if ($d['trainings'] !== []) {
-                $t[] = 'In our trainings, ' . cr_count((int) cr_sum($d['trainings'], 'enrolled'), 'person joined a class', 'places were taken')
-                    . ' and ' . cr_n((int) cr_sum($d['trainings'], 'completed')) . ' were completed.';
+            $w = array_column($d['serving'], 'people', 'key');
+            if ((int) ($w['more'] ?? 0) > 0) {
+                $t[] = cr_count($w['more'], 'person serves', 'people serve') . ' in more than one.';
+            }
+            if ((int) ($w['unplaced'] ?? 0) > 0) {
+                $t[] = cr_count($w['unplaced'], 'worker is', 'workers are') . ' not in a department yet.';
+            }
+            foreach (cr_training_kinds($d['trainings']) as $kind => [$n, $in, $done]) {
+                $t[] = $kind === CR_TEST
+                    ? cr_count($n, 'test was', 'tests were') . ' set: ' . cr_count($in, 'place was', 'places were') . ' taken and ' . cr_n($done) . ' passed.'
+                    : cr_count($n, 'training course', 'training courses') . ' ran: ' . cr_count($in, 'place was', 'places were') . ' taken and ' . cr_n($done) . ' completed.';
             }
             break;
         case 'outreach':
@@ -619,7 +691,9 @@ function cr_app_words(string $section, array $d, array $p): string
             }
             break;
         case 'junior':
-            if ($s['junior']['now'] !== null) {
+            if ($s['junior']['now'] !== null && ($gap = cr_junior_gap($d)) !== '') {
+                $t[] = $gap . ', with an average of ' . cr_count($s['junior']['now'], 'child', 'children') . '.';
+            } elseif ($s['junior']['now'] !== null) {
                 $t[] = 'An average of ' . cr_count($s['junior']['now'], 'child', 'children') . ' came to Junior Church each Sunday' . cr_change_words($s['junior'], $p) . '.';
             }
             break;

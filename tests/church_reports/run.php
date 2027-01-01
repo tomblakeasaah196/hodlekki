@@ -157,6 +157,36 @@ eq('nothing recorded last year is unknown, not 0', null, array_column($y['totals
 
 eq('who is on the register', [11, 0, 1], [$f['people'][0]['people'], $f['people'][1]['people'], $f['people'][3]['people']]);
 eq('no ages filled in is unknown', null, $f['ages'][0]['people']);
+$user(40, 'Worker', 'Wale', 'Bello');
+$user(41, 'Pastor', 'Paul', 'Ade');
+$user(42, 'Non_Member', 'Nora', 'Obi');
+$all = array_column(cr_figures($pdo, $dec, TODAY)['people'], 'people', 'key');
+eq('every worker and pastor is first of all a member', [13, 1, 1], [$all['member'], $all['worker'], $all['pastor']]);
+eq('a non-member is not called a visitor', [1, 1], [$all['visitor'], $all['other']]);
+$all = cr_figures($pdo, $dec, TODAY);
+eq('everybody is added up once', 16, cr_register($all['people']));
+ok('…and the words say so', str_contains(cr_app_words('people', cr_effective($all, []), $dec), '16 people are on our register') && str_contains(cr_app_words('people', cr_effective($all, []), $dec), 'The members include 1 worker and 1 pastor.'));
+eq('a worker with no department is found', ['more' => 1, 'unplaced' => 1], array_column($all['serving'], 'people', 'key'));
+
+// The ministry year ends, and permissions_daily.php stands every seat down before anybody rolls it over.
+$pdo->exec('CREATE TABLE ministry_years (id INTEGER PRIMARY KEY, start_date TEXT, end_date TEXT, is_active INT)');
+$pdo->exec("INSERT INTO ministry_years VALUES (1, '2026-01-01', '2026-12-31', 1)");
+$pdo->exec('ALTER TABLE user_departments ADD COLUMN ministry_year_id INT');
+$pdo->exec('UPDATE user_departments SET ministry_year_id = 1');
+$pdo->exec("INSERT INTO user_departments (user_id, department_id, is_active, roster_status, ministry_year_id) VALUES (4, 2, 0, 'Removed', 1)");
+eq('while the year runs: the live roster', 2, cr_workers($pdo, '2026-12-31', '2026-12-31')['people']);
+$pdo->exec('UPDATE user_departments SET is_active = 0');
+$ended = cr_workers($pdo, '2026-12-31', '2027-01-01');
+eq('the night after: that year\'s own roster, not nobody', [3, [['name' => 'Choir', 'people' => 3], ['name' => 'Media', 'people' => 1]], 1], [$ended['people'], $ended['departments'], $ended['more']]);
+eq('no roster for the new year yet is unknown, not 0', null, cr_workers($pdo, '2027-01-31', '2027-01-31'));
+$pdo->exec('UPDATE ministry_years SET is_active = 0');
+eq('rolled over: the same', $ended, cr_workers($pdo, '2026-12-31', '2027-01-01'));
+eq('last year\'s roster answers for the end of last year', 3, cr_workers($pdo, '2026-12-31', '2027-12-31', true)['people']);
+eq('…and not for a month inside it', null, cr_workers($pdo, '2026-11-30', '2027-01-01', true));
+$pdo->exec('DELETE FROM ministry_years');
+$pdo->exec('DELETE FROM user_departments WHERE user_id = 4');
+$pdo->exec('UPDATE user_departments SET is_active = CASE WHEN user_id = 3 THEN 0 ELSE 1 END');
+$pdo->exec('DELETE FROM users WHERE id IN (40, 41, 42)');
 $user(30, '1st_Timer', 'Late', 'Comer');
 $pdo->exec("UPDATE users SET created_at = '2026-12-16' WHERE id = 30");
 $g = cr_figures($pdo, $dec, TODAY);
@@ -167,6 +197,27 @@ $pdo->exec('DELETE FROM users WHERE id = 30');
 $pdo->exec("INSERT INTO junior_church_services VALUES (9, '2026-12-27', 6)");
 eq('a Sunday only Junior Church was taken on is kept', [null, 6], array_values(array_intersect_key(array_column(cr_figures($pdo, $dec, TODAY)['attendance'], null, 'label')['27-31 Dec'], ['main' => 1, 'junior' => 1])));
 $pdo->exec('DELETE FROM junior_church_services WHERE id = 9');
+
+section('Junior Church and the Sunday average');
+$sum = cr_summary(cr_effective($f, []));
+eq('one class in two Sundays is not added to both', [7, 'main church'], [$sum['sunday']['now'], $sum['sunday']['of']]);
+eq('…but the week it was taken has both', [12, 5], [cr_sunday_of($f['attendance'][1]), cr_sunday_of($f['attendance'][2])]);
+eq('the reader is told', 'Junior Church was recorded on 1 of 2 Sundays', cr_junior_gap(cr_effective($f, [])));
+$pdo->exec("INSERT INTO junior_church_services VALUES (8, '2026-12-13', 2)");
+$sum = cr_summary(cr_effective(cr_figures($pdo, $dec, TODAY), []));
+eq('taken on both: added', [10, null], [$sum['sunday']['now'], $sum['sunday']['of']]);
+$pdo->exec('DELETE FROM junior_church_services WHERE id = 8');
+$drift = [['main' => 64, 'junior' => null, 'sundays' => 4, 'exact' => ['main' => [254, 4]]], ['main' => 51, 'junior' => null, 'sundays' => 4, 'exact' => ['main' => [202, 4]]]];
+eq('an average is made from the services, not from rounded averages', [57, 58], [cr_weighted($drift, 'main', 'sundays'), (int) round((64 + 51) / 2)]);
+
+$grow = static fn (?int $jan): array => ['growth' => [['key' => '2026-01', 'label' => 'Jan', 'people' => $jan], ['key' => '2026-03', 'label' => 'Mar', 'people' => 114]]];
+eq('a register started inside the year says so', ['The register was started in March, so the first names added were people already in church', ''],
+    [cr_register_began($grow(null), $year), cr_register_began($grow(3), $year)]);
+
+section('trainings');
+$tr = [['title' => 'Bible course', 'kind' => 'Course', 'enrolled' => 5, 'completed' => 3], ['title' => 'Quiz', 'kind' => CR_TEST, 'enrolled' => 37, 'completed' => 16]];
+eq('a test is not a course', ['Course' => [1, 5, 3], CR_TEST => [1, 37, 16]], cr_training_kinds($tr));
+ok('only a course is still to be completed', str_contains(implode(' ', cr_ahead_points(['trainings' => $tr] + cr_effective($f, []))), '2 places are still to be completed'));
 
 section('typed figures and refresh');
 $made = cr_start($pdo, $dec, 1, TODAY);
@@ -236,7 +287,12 @@ eq('metered without its text', ['total_tokens' => 900, 'ok' => 1], $pdo->query('
 $answer = ['newcomers' => 'We welcomed 77 people.'];
 eq('one section, only a made-up figure: refused', false, cr_ai_write($pdo, $fresh, 1, 'newcomers')['ok']);
 $yearly = ['period' => $year, 'data' => cr_effective($y, []), 'words' => []] + $fresh;
-ok('in a year, only months are called by a month', in_array('On the register: Members 11, Workers 0, Pastors 0, 1st Timers 1, 2nd Timers 0, 3rd Timers 0, Visitors 1', cr_facts('people', $yearly['data'], $year, []), true));
+ok('in a year, only months are called by a month', in_array('On the register: Members 11, 1st Timers 1, 2nd Timers 0, 3rd Timers 0, Visitors 1, Non-members 0', cr_facts('people', $yearly['data'], $year, []), true));
+$told = ['On the register: Members 114, 1st Timers 76, 2nd Timers 26, 3rd Timers 21', 'Already counted in Members: of whom workers 75', 'Added: January 3, February 5', 'Sunday average: January 64, February 51', 'Average Sunday attendance: 65'];
+eq('a figure beside the wrong name is caught', ['2nd timers 21', 'workers 76'], cr_wrong_labels('We count Members 114, Workers 76, 1st Timers 76 and 2nd Timers 21.', $told));
+eq('the right ones, a month with two figures and other wording pass', [], cr_wrong_labels('Members 114, workers 75, 2nd Timers 26. January 64, January 3. Of 76 1st Timers, 21 stayed; the average Sunday attendance 65.', $told));
+$answer = ['people' => 'Our register has 1st Timers 11.'];
+eq('…and that section is not used', false, cr_ai_write($pdo, $fresh, 1, 'people')['ok']);
 $blank = ['words' => []] + $fresh;
 $answer = ['opening' => 'Dear leaders, thank you.'];
 eq('it drafts an opening nobody typed', 'ai', cr_ai_write($pdo, $blank, 1, 'opening')['words']['sections']['opening']['src'] ?? null);
